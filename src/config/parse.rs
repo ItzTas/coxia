@@ -234,8 +234,21 @@ fn index<'a>(
     Ok(found)
 }
 
+fn valid_service_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 fn build_service(registry: &PluginRegistry, raw: &RawDecl) -> Result<ServiceDef, ConfigError> {
     let file = &raw.origin;
+    if !valid_service_name(&raw.name) {
+        return Err(ConfigError::BadServiceName {
+            name: raw.name.clone(),
+            file: file.clone(),
+        });
+    }
     let path = format!("service[{}]", raw.name);
     let mut fields = Fields::new(raw.table.clone(), &path);
     let kind: String = sch(file, fields.req("kind"))?;
@@ -839,6 +852,24 @@ mod tests {
         let text =
             failure(r#"service "a" { kind = "plain" } service "a" { kind = "plain" }"#).await;
         assert!(text.contains("service `a`"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn service_names_follow_compose_rules() {
+        let fixture = Fixture::new().await;
+        let config = fixture
+            .build_one(r#"service "Pg_1.main-db" { kind = "plain" }"#)
+            .await
+            .unwrap();
+        assert!(config.services.contains_key("Pg_1.main-db"));
+        for name in ["pg db", "pg/x", "pg:1", ""] {
+            let code = format!(r#"service "{name}" {{ kind = "plain" }}"#);
+            let text = failure(&code).await;
+            assert!(
+                text.contains(&format!("service name `{name}` is invalid")),
+                "{text}"
+            );
+        }
     }
 
     #[tokio::test]

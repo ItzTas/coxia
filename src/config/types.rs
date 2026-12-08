@@ -125,6 +125,11 @@ pub enum ConfigError {
     )]
     ReservedEnvName { name: String, file: PathBuf },
     #[error(
+        "{}: service name `{name}` is invalid, it must match [a-zA-Z0-9._-]+",
+        .file.display()
+    )]
+    BadServiceName { name: String, file: PathBuf },
+    #[error(
         "envs `{first}` ({}) and `{second}` ({}) both map to `{}`, so they would share a compose project and a tmux session; rename one",
         .first_file.display(),
         .second_file.display(),
