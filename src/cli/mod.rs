@@ -19,12 +19,12 @@ use external::{external_cmd, help_section};
 pub struct AppArgs {}
 
 #[derive(Debug, Parser)]
-#[command(name = "coxia", version)]
+#[command(name = "coxia", version, arg_required_else_help = true)]
 pub struct Cli {
     #[command(flatten)]
     app_args: AppArgs,
     #[command(subcommand)]
-    command: Option<Command>,
+    command: Command,
 }
 
 #[derive(Debug, Subcommand)]
@@ -64,7 +64,7 @@ pub fn builtin_command_names() -> Vec<String> {
 
 fn help_requested() -> bool {
     let first = std::env::args().nth(1);
-    matches!(first.as_deref(), Some("-h" | "--help" | "help"))
+    matches!(first.as_deref(), None | Some("-h" | "--help" | "help"))
 }
 
 fn parse() -> Cli {
@@ -95,18 +95,17 @@ fn execute(cli: Cli) -> Result<(), Error> {
         .build()?;
     runtime.block_on(async {
         match cli.command {
-            Some(Command::Logpipe(args)) => logpipe_cmd(args).await,
-            Some(Command::Up(args)) => up_cmd(&cli.app_args, args).await,
-            Some(Command::Down(args)) => down_cmd(&cli.app_args, args).await,
-            Some(Command::Status(args)) => status_cmd(&cli.app_args, args).await,
-            Some(Command::Logs(args)) => logs_cmd(&cli.app_args, args).await,
-            Some(Command::List(args)) => list_cmd(&cli.app_args, args).await,
-            Some(Command::Plugins(args)) => plugins_cmd(&cli.app_args, args).await,
-            Some(Command::Exclude(args)) => exclude_cmd(&cli.app_args, args).await,
-            Some(Command::Allow(args)) => allow_cmd(&cli.app_args, args).await,
-            Some(Command::Deny(args)) => deny_cmd(&cli.app_args, args).await,
-            Some(Command::External(words)) => external_cmd(&cli.app_args, words).await,
-            None => Ok(()),
+            Command::Logpipe(args) => logpipe_cmd(args).await,
+            Command::Up(args) => up_cmd(&cli.app_args, args).await,
+            Command::Down(args) => down_cmd(&cli.app_args, args).await,
+            Command::Status(args) => status_cmd(&cli.app_args, args).await,
+            Command::Logs(args) => logs_cmd(&cli.app_args, args).await,
+            Command::List(args) => list_cmd(&cli.app_args, args).await,
+            Command::Plugins(args) => plugins_cmd(&cli.app_args, args).await,
+            Command::Exclude(args) => exclude_cmd(&cli.app_args, args).await,
+            Command::Allow(args) => allow_cmd(&cli.app_args, args).await,
+            Command::Deny(args) => deny_cmd(&cli.app_args, args).await,
+            Command::External(words) => external_cmd(&cli.app_args, words).await,
         }
     })
 }

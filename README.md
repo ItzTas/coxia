@@ -186,7 +186,7 @@ Read-only commands (`list`, `status`, `logs`, `exclude`, plugin commands) and `d
 
 ## Commands
 
-Every command accepts `-h`/`--help`. `coxia --version` prints the version.
+Every command accepts `-h`/`--help`. `coxia --version` prints the version. `coxia` with no arguments prints the help and exits with code 2.
 
 Commands that take an `ENV` pick the env this way when you omit it: the envs whose `applies` match the current directory. One match is used. Several matches open a numbered prompt when stdin is a terminal, and otherwise fail with the candidates listed. No match fails.
 
