@@ -28,6 +28,7 @@ pub fn new_runtime(paths: &Paths) -> mlua::Result<Lua> {
     let exe = std::env::current_exe().map_err(mlua::Error::external)?;
     lua.set_app_data(LuaCtx {
         exe,
+        config_dir: paths.config_dir.clone(),
         state_dir: paths.state_dir.clone(),
         allowed_roots: RefCell::new(vec![paths.config_dir.clone(), paths.state_dir.clone()]),
     });
@@ -60,6 +61,8 @@ pub fn new_runtime(paths: &Paths) -> mlua::Result<Lua> {
 fn restrict_stdlib(lua: &Lua) -> mlua::Result<()> {
     let globals = lua.globals();
     globals.set("io", mlua::Value::Nil)?;
+    globals.set("dofile", mlua::Value::Nil)?;
+    globals.set("loadfile", mlua::Value::Nil)?;
     let os: mlua::Table = globals.get("os")?;
     let safe = lua.create_table()?;
     for name in ["getenv", "time", "date", "clock"] {
@@ -157,7 +160,7 @@ mod tests {
     #[test]
     fn render_returns_template_string() {
         let (lua, dir) = runtime();
-        let template = dir.path().join("t.lua");
+        let template = dir.path().join("config/t.lua");
         std::fs::write(&template, r#"return "hi " .. who"#).unwrap();
         lua.globals()
             .set("template", template.display().to_string())
@@ -172,7 +175,7 @@ mod tests {
     #[test]
     fn render_rejects_non_string_result() {
         let (lua, dir) = runtime();
-        let template = dir.path().join("bad.lua");
+        let template = dir.path().join("config/bad.lua");
         std::fs::write(&template, "return 1").unwrap();
         lua.globals()
             .set("template", template.display().to_string())
@@ -182,6 +185,42 @@ mod tests {
             .eval::<String>()
             .unwrap_err();
         assert!(err.to_string().contains("must return a string"));
+    }
+
+    #[test]
+    fn render_finds_relative_template_in_config_dir() {
+        let (lua, dir) = runtime();
+        std::fs::write(dir.path().join("config/rel.lua"), r#"return "rel""#).unwrap();
+        let out: String = lua
+            .load(r#"return coxia.render("rel.lua", {})"#)
+            .eval()
+            .unwrap();
+        assert_eq!(out, "rel");
+    }
+
+    #[test]
+    fn render_refuses_template_outside_allowed_roots() {
+        let (lua, dir) = runtime();
+        let outside = dir.path().join("outside.lua");
+        std::fs::write(&outside, r#"return "x""#).unwrap();
+        lua.globals()
+            .set("template", outside.display().to_string())
+            .unwrap();
+        let err = lua
+            .load(r#"return coxia.render(template, {})"#)
+            .eval::<String>()
+            .unwrap_err();
+        assert!(err.to_string().contains("outside the folders"), "{err}");
+    }
+
+    #[test]
+    fn dofile_and_loadfile_are_removed() {
+        let (lua, _dir) = runtime();
+        let gone: bool = lua
+            .load("return dofile == nil and loadfile == nil")
+            .eval()
+            .unwrap();
+        assert!(gone);
     }
 
     #[test]

@@ -54,8 +54,7 @@ impl Loader<'_> {
         if !self.trust.is_trusted(&canonical, &code) {
             return self.untrusted(canonical);
         }
-        let source = String::from_utf8_lossy(&code);
-        evaluate_source(self.lua, &canonical, &source, &self.decls).await?;
+        evaluate_source(self.lua, &canonical, &code, &self.decls).await?;
         Ok(())
     }
 
@@ -112,8 +111,16 @@ impl App {
             skipped: Vec::new(),
         };
         let central = paths.config_dir.join(CENTRAL_FILE);
-        if let Ok(code) = std::fs::read_to_string(&central) {
-            evaluate_source(&lua, &central, &code, &loader.decls).await?;
+        match std::fs::read(&central) {
+            Ok(code) => evaluate_source(&lua, &central, &code, &loader.decls).await?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(ConfigError::Io {
+                    file: central,
+                    source,
+                }
+                .into());
+            }
         }
         loader.load_includes().await?;
         if let Some(repo_file) = find_repo_file(&cwd) {

@@ -151,6 +151,16 @@ fn included_repo_files_need_trust_too() {
 }
 
 #[test]
+fn unreadable_central_config_is_an_error_naming_the_file() {
+    let repo = repo("");
+    let central = repo.sandbox.dir.path().join("config/coxia/init.lua");
+    std::fs::create_dir_all(&central).unwrap();
+    let err = repo.load(UntrustedMode::Skip).err().unwrap();
+    assert!(matches!(err, Error::Config(_)));
+    assert!(err.to_string().contains("init.lua"), "{err}");
+}
+
+#[test]
 fn central_config_needs_no_allow() {
     let repo = repo("");
     let central = repo.sandbox.dir.path().join("config/coxia");

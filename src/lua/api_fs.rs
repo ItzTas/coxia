@@ -36,8 +36,20 @@ fn normalize(path: &Path) -> PathBuf {
     resolved
 }
 
-fn checked_path(lua: &Lua, raw: &str) -> mlua::Result<PathBuf> {
-    let target = normalize(Path::new(raw));
+pub(super) fn checked_path(lua: &Lua, raw: &str) -> mlua::Result<PathBuf> {
+    checked_target(lua, raw, normalize(Path::new(raw)))
+}
+
+pub(super) fn checked_in_config(lua: &Lua, raw: &str) -> mlua::Result<PathBuf> {
+    let base = lua
+        .app_data_ref::<LuaCtx>()
+        .ok_or_else(|| mlua::Error::external("missing Lua context"))?
+        .config_dir
+        .clone();
+    checked_target(lua, raw, normalize(&base.join(raw)))
+}
+
+fn checked_target(lua: &Lua, raw: &str, target: PathBuf) -> mlua::Result<PathBuf> {
     let ctx = lua
         .app_data_ref::<LuaCtx>()
         .ok_or_else(|| mlua::Error::external("missing Lua context"))?;

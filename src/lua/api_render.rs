@@ -1,7 +1,10 @@
 use mlua::{Function, Lua, Table, Value};
 
+use super::api_fs::checked_in_config;
+
 fn render(lua: &Lua, (path, vars): (String, Option<Table>)) -> mlua::Result<String> {
-    let source = std::fs::read_to_string(&path)
+    let resolved = checked_in_config(lua, &path)?;
+    let source = std::fs::read_to_string(&resolved)
         .map_err(|err| mlua::Error::external(format!("render: cannot read {path}: {err}")))?;
     let env = lua.create_table()?;
     if let Some(vars) = vars {

@@ -136,7 +136,7 @@ fn install_globals(lua: &Lua, sink: &Declarations) -> mlua::Result<()> {
 }
 
 pub async fn evaluate_file(lua: &Lua, path: &Path, sink: &Declarations) -> Result<(), ConfigError> {
-    let code = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
+    let code = std::fs::read(path).map_err(|source| ConfigError::Io {
         file: path.to_path_buf(),
         source,
     })?;
@@ -146,7 +146,7 @@ pub async fn evaluate_file(lua: &Lua, path: &Path, sink: &Declarations) -> Resul
 pub async fn evaluate_source(
     lua: &Lua,
     path: &Path,
-    code: &str,
+    code: &[u8],
     sink: &Declarations,
 ) -> Result<(), ConfigError> {
     let lua_error = |source| ConfigError::Lua {

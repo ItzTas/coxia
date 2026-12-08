@@ -10,6 +10,7 @@ pub enum Phase {
 #[derive(Debug)]
 pub struct LuaCtx {
     pub exe: PathBuf,
+    pub config_dir: PathBuf,
     pub state_dir: PathBuf,
     pub allowed_roots: RefCell<Vec<PathBuf>>,
 }
