@@ -345,3 +345,27 @@ fn exclude_command_outside_a_repository_exits_with_2() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("git repository"));
 }
+
+#[test]
+fn dangling_symlinked_env_file_creates_its_target_and_stays_a_link() {
+    let (_dir, root) = repo();
+    std::fs::create_dir(root.join("shared")).unwrap();
+    symlink("shared/missing.env", root.join(".env")).unwrap();
+    write_env_files(&process(&root, &[".env"]), &vars(&[("A", "1")])).unwrap();
+    assert!(
+        std::fs::symlink_metadata(root.join(".env"))
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("shared/missing.env")).unwrap(),
+        format!("{HEADER}\nA=1\n")
+    );
+}
+
+#[test]
+fn exclude_leaves_no_git_style_lock_file() {
+    let (_dir, root) = repo();
+    add_to_exclude(&root, &[".coxia.lua"]).unwrap();
+    assert!(!root.join(".git/info/exclude.lock").exists());
+}
