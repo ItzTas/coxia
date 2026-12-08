@@ -10,25 +10,32 @@ use coxia::compose::{ContainerState, parse_ps};
 use coxia::lua::proc::{ProcHandle, alive};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
-const BOX_PLUGIN: &str = r#"return coxia.plugin {
+const BOX_SCRIPT: &str = "echo box-started; sleep 3600";
+
+fn box_plugin(script: &str, extra: &str) -> String {
+    format!(
+        r#"return coxia.plugin {{
   name = "box",
   api = 1,
-  kinds = { box = {
-    options = {},
+  kinds = {{ box = {{
+    options = {{}},
     fragment = function(svc, ctx)
-      return {
+      return {{
         image = "busybox:stable",
-        command = { "sh", "-c", "echo box-started; sleep 3600" },
+        command = {{ "sh", "-c", [[{script}]] }},
         stop_signal = "SIGKILL",
-        volumes = { "data:/data" },
-      }
+        volumes = {{ "data:/data" }},
+        {extra}
+      }}
     end,
     ready = function(svc, ctx)
-      local r = coxia.compose.exec(svc.name, { "cat" }, { stdin = "ok", env = ctx.env })
+      local r = coxia.compose.exec(svc.name, {{ "cat" }}, {{ stdin = "ok", env = ctx.env }})
       return r.code == 0 and r.stdout == "ok"
     end,
-  } },
-}"#;
+  }} }},
+}}"#
+    )
+}
 
 const FAKE_PLUGIN: &str = r#"return coxia.plugin {
   name = "box",
@@ -252,7 +259,7 @@ env "b" {{ requires = {{ "svc" }}, processes = {{}} }}"#,
 #[ignore = "needs docker compose"]
 fn shared_service_stops_with_last_holder() {
     let stack = Stack::new(&["a", "b"]);
-    stack.plugin(BOX_PLUGIN);
+    stack.plugin(&box_plugin(BOX_SCRIPT, ""));
     stack.sandbox.write_config(
         r#"service "svc" { kind = "box", shared = true }
 env "a" { requires = { "svc" }, processes = {} }
@@ -280,7 +287,7 @@ env "b" { requires = { "svc" }, processes = {} }"#,
 #[ignore = "needs docker compose"]
 fn keep_true_survives_last_down() {
     let stack = Stack::new(&["a"]);
-    stack.plugin(BOX_PLUGIN);
+    stack.plugin(&box_plugin(BOX_SCRIPT, ""));
     stack.sandbox.write_config(
         r#"service "svc" { kind = "box", shared = true, keep = true }
 env "a" { requires = { "svc" }, processes = {} }"#,
@@ -298,7 +305,7 @@ env "a" { requires = { "svc" }, processes = {} }"#,
 #[ignore = "needs docker compose"]
 fn owned_container_shows_in_status_and_logs_and_stops_with_its_env() {
     let stack = Stack::new(&["e"]);
-    stack.plugin(BOX_PLUGIN);
+    stack.plugin(&box_plugin(BOX_SCRIPT, ""));
     stack.sandbox.write_config(
         r#"service "svc" { kind = "box" }
 env "e" { requires = { "svc" }, processes = {} }"#,
@@ -338,4 +345,28 @@ env "e" { requires = { "svc" }, processes = {} }"#,
     let out = stack.ok(&["down", "e"]);
     assert!(stdout(&out).contains("✓ svc  stopped"), "{}", stdout(&out));
     assert_eq!(stack.container(&own, "svc").unwrap().state, "exited");
+}
+
+#[test]
+#[ignore = "needs docker compose"]
+fn dollar_signs_reach_the_container_as_written() {
+    let stack = Stack::new(&["e"]);
+    stack.plugin(&box_plugin(
+        r#"echo "value=$VALUE"; for i in 1; do echo line$i; done; sleep 3600"#,
+        "environment = { VALUE = [[pa$$word${HOME}x]] },",
+    ));
+    stack.sandbox.write_config(
+        r#"service "svc" { kind = "box" }
+env "e" { requires = { "svc" }, processes = {} }"#,
+    );
+    stack.ok(&["up", "e"]);
+    let out = stack.ok(&["logs", "--env", "e", "svc", "--json"]);
+    let lines: Vec<String> = stdout(&out)
+        .lines()
+        .map(|line| {
+            let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+            entry["line"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(lines, ["value=pa$$word${HOME}x", "line1"]);
 }

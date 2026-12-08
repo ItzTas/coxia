@@ -9,7 +9,8 @@ use tokio::time::Instant;
 
 use crate::app::App;
 use crate::compose::{
-    ComposeProject, ContainerRef, check_service, compose, log_tail, project_name, ps,
+    ComposeProject, ContainerRef, check_service, compose, escape_dollars, log_tail, project_name,
+    ps,
 };
 use crate::config::{EnvDef, ProcessDef, ServiceDef};
 use crate::envfile::write_env_files;
@@ -305,6 +306,7 @@ impl Run<'_> {
             service: def.name.clone(),
             shared: def.shared,
         };
+        let fragment = escape_dollars(fragment);
         let state_dir = &self.app.paths.state_dir;
         let staged = ComposeProject::open(state_dir, &container.project)?;
         check_service(&staged, &container.service, &fragment).await?;

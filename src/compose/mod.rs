@@ -47,6 +47,20 @@ pub fn project_name(service: &ServiceDef, env: &str) -> String {
     env_project(env)
 }
 
+pub fn escape_dollars(value: Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(text.replace('$', "$$")),
+        Value::Array(items) => Value::Array(items.into_iter().map(escape_dollars).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key, escape_dollars(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 fn named_volume(entry: &str) -> Option<(&str, &str)> {
     let (name, rest) = entry.split_once(':')?;
     let named = name.starts_with(|c: char| c.is_ascii_alphanumeric()) && !name.contains('/');
@@ -396,6 +410,31 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&first.file).unwrap(), written);
         let mode = std::fs::metadata(&first.file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn dollar_signs_in_values_are_escaped_once_and_survive_a_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let fragment = escape_dollars(json!({
+            "environment": { "PASS$": "pa$word${HOME}" },
+            "command": ["sh", "-c", "echo line$i"],
+            "ports": [5432],
+            "init": true,
+        }));
+        let expected = json!({
+            "environment": { "PASS$": "pa$$word$${HOME}" },
+            "command": ["sh", "-c", "echo line$$i"],
+            "ports": [5432],
+            "init": true,
+        });
+        assert_eq!(fragment, expected);
+        let first = project(dir.path(), json!({ "pg": fragment }));
+        first.write().unwrap();
+        ComposeProject::open(dir.path(), "coxia-shared")
+            .unwrap()
+            .write()
+            .unwrap();
+        assert_eq!(read(&first.file)["services"]["pg"], expected);
     }
 
     #[test]
