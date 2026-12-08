@@ -9,7 +9,8 @@ use crate::cli::AppArgs;
 use crate::cli::commands::list_cmd::warn_skipped;
 use crate::error::Error;
 use crate::logs::{
-    Filter, LogEntry, LogSource, LogsError, Style, Tail, follow, parse_since, resolve_sources,
+    Filter, LogEntry, LogSource, LogsError, Style, Tail, column_width, follow, parse_since,
+    resolve_sources,
 };
 use crate::select::{require_known, resolve_env};
 use crate::state::StateStore;
@@ -21,7 +22,7 @@ pub struct LogsArgs {
     pub env: Option<String>,
     #[arg(short = 'f', long)]
     pub follow: bool,
-    #[arg(long, num_args = 1..)]
+    #[arg(long, value_delimiter = ',')]
     pub except: Vec<String>,
     #[arg(long)]
     pub since: Option<String>,
@@ -64,6 +65,13 @@ fn emit(
     Ok(())
 }
 
+fn closed_pipe_is_clean(result: Result<(), LogsError>) -> Result<(), LogsError> {
+    match result {
+        Err(LogsError::Output(err)) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    }
+}
+
 pub async fn logs_cmd(_app_args: &AppArgs, args: LogsArgs) -> Result<(), Error> {
     let cwd = std::env::current_dir()?;
     let app = App::load(cwd, UntrustedMode::Skip).await?;
@@ -99,21 +107,22 @@ pub async fn logs_cmd(_app_args: &AppArgs, args: LogsArgs) -> Result<(), Error> 
         since_ms,
     };
     let style = Style {
-        width: sources.iter().map(|s| s.name().len()).max().unwrap_or(0),
+        width: column_width(&sources),
         color: !args.json && std::io::stdout().is_terminal(),
         clock: (args.timestamps && !args.json).then(TimeZone::system),
         json: args.json,
     };
     let mut tails = tails(&sources);
-    match args.follow {
+    let result = match args.follow {
         true => {
             follow(&mut tails, |index, entry| {
                 emit(&style, &filter, index, entry)
             })
-            .await?
+            .await
         }
-        false => print_all(&mut tails, &style, &filter)?,
-    }
+        false => print_all(&mut tails, &style, &filter),
+    };
+    closed_pipe_is_clean(result)?;
     Ok(())
 }
 

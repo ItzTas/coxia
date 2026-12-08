@@ -319,3 +319,31 @@ fn tail_restarts_when_the_file_shrinks_or_is_replaced() {
         )]
     );
 }
+
+#[test]
+fn column_width_counts_characters_not_bytes() {
+    let sources = ["açaí", "api"].map(|name| LogSource::File {
+        name: name.into(),
+        path: PathBuf::new(),
+    });
+    assert_eq!(column_width(&sources), 4);
+}
+
+#[test]
+fn rotation_drains_the_old_file_before_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.log");
+    std::fs::write(&path, "1700000000000 a1\n").unwrap();
+    let mut tail = Tail::new("a", &path);
+    assert_eq!(tail.poll().unwrap().len(), 1);
+    let mut old = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    std::fs::rename(&path, dir.path().join("a.log.1")).unwrap();
+    std::io::Write::write_all(&mut old, b"1700000000001 a2\n1700000000002 a3\n").unwrap();
+    std::fs::write(&path, "1700000000003 b1\n").unwrap();
+    let lines: Vec<String> = tail.poll().unwrap().into_iter().map(|e| e.line).collect();
+    assert_eq!(lines, ["a2", "a3", "b1"]);
+    assert!(tail.poll().unwrap().is_empty());
+}

@@ -13,8 +13,8 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(200);
 pub struct Tail {
     source: String,
     path: PathBuf,
+    file: Option<std::fs::File>,
     pos: u64,
-    inode: Option<u64>,
     partial: Vec<u8>,
 }
 
@@ -23,15 +23,17 @@ impl Tail {
         Tail {
             source: source.to_string(),
             path: path.to_path_buf(),
+            file: None,
             pos: 0,
-            inode: None,
             partial: Vec::new(),
         }
     }
 
-    fn reset(&mut self) {
-        self.pos = 0;
-        self.partial.clear();
+    fn io_error(&self, source: std::io::Error) -> LogsError {
+        LogsError::Io {
+            file: self.path.clone(),
+            source,
+        }
     }
 
     fn entry(&self, raw: &[u8]) -> LogEntry {
@@ -44,39 +46,64 @@ impl Tail {
         }
     }
 
-    pub fn poll(&mut self) -> Result<Vec<LogEntry>, LogsError> {
-        let path = self.path.clone();
-        let io = |source| LogsError::Io {
-            file: path.clone(),
-            source,
+    fn drain(&mut self, entries: &mut Vec<LogEntry>) -> Result<(), LogsError> {
+        let Some(mut file) = self.file.take() else {
+            return Ok(());
         };
-        let meta = match std::fs::metadata(&self.path) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                self.reset();
-                self.inode = None;
-                return Ok(Vec::new());
-            }
-            Err(err) => return Err(io(err)),
-        };
-        if self.inode.is_some_and(|inode| inode != meta.ino()) || meta.len() < self.pos {
-            self.reset();
-        }
-        self.inode = Some(meta.ino());
-        if meta.len() == self.pos {
-            return Ok(Vec::new());
-        }
-        let mut file = std::fs::File::open(&self.path).map_err(io)?;
-        file.seek(SeekFrom::Start(self.pos)).map_err(io)?;
         let mut chunk = Vec::new();
-        file.read_to_end(&mut chunk).map_err(io)?;
+        let read = file
+            .seek(SeekFrom::Start(self.pos))
+            .and_then(|_| file.read_to_end(&mut chunk));
+        self.file = Some(file);
+        read.map_err(|err| self.io_error(err))?;
         self.pos += chunk.len() as u64;
         self.partial.extend_from_slice(&chunk);
-        let mut entries = Vec::new();
         while let Some(end) = self.partial.iter().position(|b| *b == b'\n') {
             let raw: Vec<u8> = self.partial.drain(..=end).collect();
             entries.push(self.entry(&raw[..end]));
         }
+        Ok(())
+    }
+
+    fn close(&mut self, entries: &mut Vec<LogEntry>) {
+        entries.extend(self.finish());
+        self.file = None;
+        self.pos = 0;
+    }
+
+    pub fn poll(&mut self) -> Result<Vec<LogEntry>, LogsError> {
+        let mut entries = Vec::new();
+        let on_disk = match std::fs::metadata(&self.path) {
+            Ok(meta) => Some(meta),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(self.io_error(err)),
+        };
+        let open_inode = match &self.file {
+            Some(file) => Some(file.metadata().map_err(|err| self.io_error(err))?.ino()),
+            None => None,
+        };
+        let replaced =
+            open_inode.is_some_and(|inode| on_disk.as_ref().is_none_or(|m| m.ino() != inode));
+        if replaced {
+            self.drain(&mut entries)?;
+            self.close(&mut entries);
+        }
+        if on_disk.is_none() {
+            return Ok(entries);
+        }
+        if self.file.is_none() {
+            match std::fs::File::open(&self.path) {
+                Ok(file) => self.file = Some(file),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(entries),
+                Err(err) => return Err(self.io_error(err)),
+            }
+        }
+        let len = on_disk.map_or(0, |meta| meta.len());
+        if len < self.pos {
+            self.pos = 0;
+            self.partial.clear();
+        }
+        self.drain(&mut entries)?;
         Ok(entries)
     }
 

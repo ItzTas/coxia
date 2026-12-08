@@ -157,6 +157,14 @@ impl Filter<'_> {
     }
 }
 
+pub fn column_width(sources: &[LogSource]) -> usize {
+    sources
+        .iter()
+        .map(|source| source.name().chars().count())
+        .max()
+        .unwrap_or(0)
+}
+
 pub struct Style {
     pub width: usize,
     pub color: bool,
@@ -187,7 +195,8 @@ impl Style {
             });
             return Ok(document.to_string());
         }
-        let padded = format!("{:<width$}", entry.source, width = self.width);
+        let fill = self.width.saturating_sub(entry.source.chars().count());
+        let padded = format!("{}{}", entry.source, " ".repeat(fill));
         let name = match self.color {
             true => format!("\x1b[{}m{padded}\x1b[0m", PALETTE[index % PALETTE.len()]),
             false => padded,

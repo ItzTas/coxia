@@ -79,7 +79,7 @@ fn view_expands_to_members() {
 #[test]
 fn except_removes_sources() {
     let sandbox = seeded();
-    let out = sandbox.coxia(&["logs", "--env", "e", "all", "--except", "web", "db"]);
+    let out = sandbox.coxia(&["logs", "--env", "e", "all", "--except", "web,db"]);
     assert_eq!(stdout(&out), "api | api one\n");
 }
 
@@ -286,4 +286,38 @@ fn follow_exits_cleanly_on_interrupt() {
     .unwrap();
     let status = follower.child.wait().unwrap();
     assert_eq!(status.code(), Some(0));
+}
+
+#[test]
+fn except_takes_one_name_and_leaves_positionals_alone() {
+    let sandbox = seeded();
+    let out = sandbox.coxia(&["logs", "--env", "e", "--except", "web", "api"]);
+    assert_eq!(stdout(&out), "api | api one\n");
+}
+
+#[test]
+fn except_accepts_comma_lists_and_repeats() {
+    let sandbox = seeded();
+    let comma = sandbox.coxia(&["logs", "--env", "e", "all", "--except=db,web"]);
+    assert_eq!(stdout(&comma), "api | api one\n");
+    let repeated = sandbox.coxia(&[
+        "logs", "--env", "e", "all", "--except", "db", "--except", "web",
+    ]);
+    assert_eq!(stdout(&repeated), "api | api one\n");
+}
+
+#[test]
+fn closed_pipe_is_a_clean_exit() {
+    let sandbox = seeded();
+    let big: String = (0..20000)
+        .map(|i| format!("1700000000000 line {i}\n"))
+        .collect();
+    write_log(&sandbox, "web", &big);
+    let mut child = sandbox
+        .coxia_command(sandbox.dir.path(), &["logs", "--env", "e", "web"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    assert_eq!(child.wait().unwrap().code(), Some(0));
 }
