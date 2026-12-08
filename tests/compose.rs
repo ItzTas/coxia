@@ -526,3 +526,57 @@ fn an_interrupted_up_marks_the_starting_service_failed_and_down_stops_it() {
         "{calls}"
     );
 }
+
+#[test]
+fn an_env_using_an_owned_service_needs_the_owner_running() {
+    let mut stack = Stack::new(&["a", "b"]);
+    stack.plugin(
+        r#"return coxia.plugin {
+  name = "box",
+  api = 1,
+  kinds = { box = {
+    options = {},
+    contribution = { db = "string" },
+    fragment = function() return { image = "busybox:stable" } end,
+    ready = function() return true end,
+  } },
+}"#,
+    );
+    let owner = stack.project(Some("a"));
+    let up_marker = stack.sandbox.dir.path().join("a-up");
+    let calls = stack.fake_docker(&format!(
+        r#"#!/bin/sh
+echo "$*" >> '{calls}'
+case " $* " in
+  *" -p {owner} "*" up -d "*) touch '{up}' ;;
+  *" -p {owner} "*" ps "*) [ -f '{up}' ] && echo '{{"Service":"svc","State":"running"}}' ;;
+esac
+exit 0
+"#,
+        calls = stack.sandbox.dir.path().join("docker-calls").display(),
+        up = up_marker.display(),
+    ));
+    stack.sandbox.write_config(
+        r#"service "svc" { kind = "box" }
+env "a" { requires = { "svc" }, processes = {}, svc = { db = "a" } }
+env "b" { requires = { "svc" }, processes = {}, svc = { use = "a" } }"#,
+    );
+    let out = stack.coxia(&["up", "b"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    assert!(
+        stderr(&out).contains("service `svc` of env `a` is not running; run `coxia up a` first"),
+        "{}",
+        stderr(&out)
+    );
+
+    stack.ok(&["up", "a"]);
+    stack.ok(&["up", "b"]);
+    let user = format!(" -p {} ", stack.project(Some("b")));
+    let calls = std::fs::read_to_string(calls).unwrap();
+    assert!(
+        !calls
+            .lines()
+            .any(|call| call.contains(&user) && call.contains(" up -d ")),
+        "{calls}"
+    );
+}

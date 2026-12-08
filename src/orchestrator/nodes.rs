@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -10,8 +10,8 @@ use tokio::time::Instant;
 
 use crate::app::App;
 use crate::compose::{
-    ComposeProject, ContainerRef, check_service, compose, escape_dollars, log_tail, project_name,
-    ps,
+    ComposeProject, ContainerRef, ContainerState, check_service, compose, escape_dollars, log_tail,
+    project_name, ps,
 };
 use crate::config::{EnvDef, ProcessDef, ServiceDef};
 use crate::envfile::write_env_files;
@@ -44,6 +44,16 @@ fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+fn service_report(name: &str) -> NodeReport {
+    NodeReport {
+        name: name.to_string(),
+        id: NodeId::Service(name.to_string()).to_string(),
+        status: NodeStatus::Ready,
+        runner: None,
+        url: None,
+    }
 }
 
 fn rotate_log(log: &Path) -> std::io::Result<()> {
@@ -230,26 +240,63 @@ impl Run<'_> {
         Ok(())
     }
 
+    fn used_owner_of(&self, env: &str, service: &str) -> Option<String> {
+        self.app
+            .config
+            .envs
+            .get(env)?
+            .contributions
+            .get(service)
+            .and_then(used_owner)
+    }
+
     async fn service(&self, name: &str) -> Result<Option<NodeReport>, Failure> {
         let (def, kind) = self.kind_of(name)?;
         let holders = self.requiring(name);
-        let instances: Vec<(String, Vec<String>)> = match def.shared {
-            true => vec![(self.root.clone(), holders)],
-            false => holders
-                .into_iter()
-                .map(|env| (env.clone(), vec![env]))
-                .collect(),
-        };
-        for (env, records) in &instances {
-            self.instance(def, kind, env, records).await?;
+        if def.shared {
+            self.instance(def, kind, &self.root, &holders).await?;
+            return Ok(Some(service_report(name)));
         }
-        Ok(Some(NodeReport {
-            name: name.to_string(),
-            id: NodeId::Service(name.to_string()).to_string(),
-            status: NodeStatus::Ready,
-            runner: None,
-            url: None,
-        }))
+        let (owners, users): (Vec<String>, Vec<String>) = holders
+            .into_iter()
+            .partition(|env| self.used_owner_of(env, name).is_none());
+        for env in &owners {
+            self.instance(def, kind, env, std::slice::from_ref(env))
+                .await?;
+        }
+        let used: BTreeSet<String> = users
+            .iter()
+            .filter_map(|env| self.used_owner_of(env, name))
+            .collect();
+        for owner in &used {
+            self.owner_running(def, kind, owner).await?;
+        }
+        Ok(Some(service_report(name)))
+    }
+
+    async fn owner_running(
+        &self,
+        def: &ServiceDef,
+        kind: &KindImpl,
+        owner: &str,
+    ) -> Result<(), Failure> {
+        let (svc, ctx) = self.kind_args(def, kind, owner)?;
+        if self.fragment(kind, &svc, &ctx).await?.is_none() {
+            return Ok(());
+        }
+        let container = ContainerRef {
+            project: project_name(def, owner),
+            service: def.name.clone(),
+            shared: false,
+        };
+        let running = self.container_state(&container).await?;
+        if running.is_some_and(|state| state.running()) {
+            return Ok(());
+        }
+        Err(Failure::node(format!(
+            "service `{}` of env `{owner}` is not running; run `coxia up {owner}` first",
+            def.name
+        )))
     }
 
     async fn instance(
@@ -369,7 +416,8 @@ impl Run<'_> {
                 return Ok(());
             }
             if let Some(container) = container
-                && self.exited(container).await?
+                && let Some(state) = self.container_state(container).await?
+                && state.exited()
             {
                 let reason = "the container exited before it was ready";
                 return Err(self.container_failure(container, reason).await);
@@ -385,12 +433,15 @@ impl Run<'_> {
         }
     }
 
-    async fn exited(&self, container: &ContainerRef) -> Result<bool, Failure> {
+    async fn container_state(
+        &self,
+        container: &ContainerRef,
+    ) -> Result<Option<ContainerState>, Failure> {
         let project = ComposeProject::open(&self.app.paths.state_dir, &container.project)?;
         let states = ps(&project).await?;
         Ok(states
-            .iter()
-            .any(|state| state.service == container.service && state.exited()))
+            .into_iter()
+            .find(|state| state.service == container.service))
     }
 
     async fn container_failure(&self, container: &ContainerRef, reason: &str) -> Failure {
