@@ -1,6 +1,6 @@
 # Plugins
 
-A plugin adds runners, service kinds, commands, list formats, hooks, per-env settings, or any mix of them. The built-in plugins (`background`, `tmux`, `postgres`, `keycloak`) use the same mechanism as the ones you write, and are worth reading as examples.
+A plugin adds runners, service kinds, commands, list formats, hooks, per-env settings, or any mix of them. The built-in plugins (`background`, `tmux`, `postgres`, `keycloak`) use the same mechanism as the ones you write, and make good examples to read.
 
 ## Plugins are not sandboxed
 
@@ -53,7 +53,7 @@ A command's `run(args, ctx)` receives the words after the command name and a con
 
 ### The context table
 
-Functions the core calls on a plugin get a `ctx` table:
+Coxia passes a `ctx` table to the functions it calls on a plugin:
 
 | Field | Meaning |
 | --- | --- |
@@ -144,7 +144,7 @@ kinds = {
 | `summary(svc, c, ctx)` | no | Returns a list of lines for the end of `coxia up` output. |
 | `ready_timeout` | no | Seconds to wait for `ready`. Default 180. A service can override it with its own `ready_timeout` option, which the kind must then declare in `options`. |
 
-Order for one env: the container starts and becomes ready, `apply` runs, `exports` is read, the processes start (honoring `after`), and `late` runs once its processes are ready.
+For one env, the container starts and becomes ready, `apply` runs, `exports` is read, the processes start (respecting `after`), and `late` runs once its processes are ready.
 
 To call a program inside the container, use `coxia.compose.exec`. Owned services (not shared) need `{ env = ctx.env }`.
 
@@ -155,19 +155,19 @@ To call a program inside the container, use `coxia.compose.exec`. Owned services
 | Function | Availability | Description |
 | --- | --- | --- |
 | `coxia.API_VERSION` | always | The plugin API version, currently 1. |
-| `coxia.plugin(table)` | always | Returns its argument. Marks a plugin declaration. |
-| `coxia.schema.opt(x)`, `coxia.schema.list(x)` | always | Schema builders, see above. |
-| `coxia.json.encode(value)`, `coxia.json.decode(text)` | always | JSON conversion. An empty Lua table encodes as `{}`. |
+| `coxia.plugin(table)` | always | Returns its argument and marks a plugin declaration. |
+| `coxia.schema.opt(x)`, `coxia.schema.list(x)` | always | Build schemas, see above. |
+| `coxia.json.encode(value)`, `coxia.json.decode(text)` | always | Converts to and from JSON. An empty Lua table encodes as `{}`. |
 | `coxia.json.array(t?)` | always | Marks a table (a new one if omitted) as a JSON array, so an empty one encodes as `[]`. Returns the table. |
-| `coxia.log.info(text)`, `coxia.log.warn(text)` | always | Print `coxia: <text>` on stderr. |
+| `coxia.log.info(text)`, `coxia.log.warn(text)` | always | Prints `coxia: <text>` on stderr. |
 | `coxia.render(path, vars?)` | always | Evaluates a Lua template and returns its string result. A relative path resolves against the config directory, and the file must be inside a folder Coxia may touch. The template sees `vars` as globals. |
 | `coxia.exec(argv, opts?)` | running | Runs a program without a shell. `opts` has `cwd`, `env` (table) and `stdin` (string). Returns `{ code, stdout, stderr }`. |
 | `coxia.exec_tty(argv)` | running | Runs a program with the terminal attached and returns its exit code. |
 | `coxia.compose.exec(service, argv, opts?)` | running | Runs `argv` inside a service container. `opts` has `stdin` and `env` (the env name, required for a service that is not shared). Returns `{ code, stdout, stderr }`. |
 | `coxia.http.request(opts)` | running | `opts` has `url` (required), `method`, `headers`, `json`, `form`, `body` and `timeout_secs` (default 30). Returns `{ status, body, json }`, where `json` is set when the response is JSON. On a network error returns `nil, message`. Loopback hosts never use a proxy. |
 | `coxia.wait.poll(check, timeout_secs, interval_ms?)` | running | Calls `check` until it returns a truthy value or the time runs out. Returns true or false. The interval defaults to 500 ms. |
-| `coxia.fs.read(path)`, `coxia.fs.write(path, content)` | running | Read and write files. `read` returns `nil` for a missing file. Allowed locations: the config directory, the state directory, every process `path`, and the directory of every loaded config file. Paths are normalized first, so `..` and symlinks cannot leave those folders. |
-| `coxia.hash.sha256(text)` | running | Hex SHA-256 digest. |
+| `coxia.fs.read(path)`, `coxia.fs.write(path, content)` | running | Reads and writes files. `read` returns `nil` for a missing file. Allowed locations: the config directory, the state directory, every process `path`, and the directory of every loaded config file. Paths are normalized first, so `..` and symlinks cannot leave those folders. |
+| `coxia.hash.sha256(text)` | running | Returns the hex SHA-256 digest. |
 | `coxia.proc.spawn{ run, cwd, vars, log }` | running | Starts `run` with `sh` in a new process group and pipes its output to `log` with timestamps. Returns a handle. |
 | `coxia.proc.alive(handle)` | running | True while a non-zombie member of the group is alive and the leader's start time still matches. |
 | `coxia.proc.stop(handle, grace_secs)` | running | Sends TERM to the group, then KILL after the grace period. |

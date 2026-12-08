@@ -57,7 +57,7 @@ coxia down
 
 The state directory holds `envs/<env>.json` (what is running), `shared.json`, `trust.json`, `plugins/<name>.json` (each plugin's private store), `compose/<project>.json` (generated compose files), `logs/<env>/<process>.log` and `locks/`. `HOME` must be set.
 
-Compose project names are `<prefix>-shared` for shared services and `<prefix>-<env>` for the rest, where dots and colons in the env name become dashes. The prefix is `coxia` unless the environment variable `COXIA_COMPOSE_PREFIX` says otherwise. It exists mainly so tests can run side by side without touching real containers.
+Compose project names are `<prefix>-shared` for shared services and `<prefix>-<env>` for the rest, where dots and colons in the env name become dashes. The prefix is `coxia` unless the environment variable `COXIA_COMPOSE_PREFIX` says otherwise. It mainly lets tests run side by side without touching real containers.
 
 ## Loading order
 
@@ -65,7 +65,7 @@ Compose project names are `<prefix>-shared` for shared services and `<prefix>-<e
 2. `init.lua` from the config directory is evaluated. It is your own file and is always trusted.
 3. The directories named by its `include` calls are read (see below).
 4. If the current directory is inside a repository with a `.coxia.lua`, that file is evaluated, then its own includes.
-5. Everything declared is checked and built into one configuration. Any error here exits with code 2.
+5. Coxia checks everything declared and builds one configuration. Any error here exits with code 2.
 
 A configuration file only declares things. While it loads, `coxia.exec`, `coxia.http` and the other functions that touch the system raise an error. They work later, inside plugin functions, hooks, `vars` functions and commands. The Lua runtime has no `io`, `dofile` or `loadfile`, and `os` is reduced to `getenv`, `time`, `date` and `clock`. `require` finds modules in the config directory.
 
@@ -149,7 +149,7 @@ format "name" {
 }
 ```
 
-Used as `coxia list --format name`. `envs` is a list of `{ name, groups, running, here, live }`. `live` is true when a process of the env is alive.
+Selected with `coxia list --format name`. `envs` is a list of `{ name, groups, running, here, live }`. `live` is true when a process of the env is alive.
 
 ### command
 
@@ -160,7 +160,7 @@ command "name" {
 }
 ```
 
-Run as `coxia name args...`. The name can have several words (`"db reset"`); the longest match wins. `args` is the list of remaining words. A command name cannot start with a built-in subcommand name, and two commands cannot share a name. Plugin commands appear under "Plugin commands" in `coxia --help`.
+Coxia runs it as `coxia name args...`. The name can have several words (`"db reset"`); the longest match wins. `args` is the list of remaining words. A command name cannot start with a built-in subcommand name, and two commands cannot share a name. Plugin commands appear under "Plugin commands" in `coxia --help`.
 
 ### hook
 
@@ -174,7 +174,7 @@ Hooks run for every env that `up` brings up, required envs included, and for eve
 
 ## Trust
 
-`.coxia.lua` files can run code on your machine, so Coxia runs one only after you approve its exact content. Approval is stored as a SHA-256 hash in `trust.json`, so editing the file revokes it.
+`.coxia.lua` files can run code on your machine, so Coxia runs one only after you approve its exact content. Coxia stores approval as a SHA-256 hash in `trust.json`, so editing the file revokes it.
 
 ```sh
 coxia allow            # the .coxia.lua above the current directory
@@ -192,10 +192,10 @@ Commands that take an `ENV` pick the env this way when you omit it: the envs who
 
 | Command | What it does |
 | --- | --- |
-| `coxia up [ENV] [--json]` | Starts the env and everything it requires, in dependency order, and waits for readiness. Prints one line per process or service, then plugin summary lines and a `logs:` hint. Ctrl-C stops the start-up and leaves what already started running. |
+| `coxia up [ENV] [--json]` | Starts the env and everything it requires, in dependency order, and waits for readiness. It prints one line per process or service, then plugin summary lines and a `logs:` hint. Ctrl-C stops the start-up and leaves what already started running. |
 | `coxia down [ENV] [--force] [--json]` | Stops the env's processes in reverse start order and its containers (containers are stopped, not removed, so data volumes survive). Envs that required this env are stopped first only with `--force`; without it Coxia refuses. Envs that were started only to serve this one stop with it. Shared containers stay while another env still uses them or `keep` is set, and `down` says so. |
-| `coxia status [ENV] [--json]` | Shows each process and service of every env with state, or of one env. Prints nothing when nothing has been started. |
-| `coxia logs [NAMES...] [--env ENV] [-f] [--except NAMES] [--since DURATION] [--grep TEXT] [--timestamps] [--json]` | Merges the logs of processes and containers. `NAMES` are process names, service names or views; with none, the env's `logs.default` or everything. `--except` takes one name per flag or a comma list. `--since` takes `<n>s`, `<n>m`, `<n>h` or `<n>d`; lines without a timestamp always pass. `--grep` is a plain substring. `--timestamps` adds local `HH:MM:SS.mmm`. `-f` follows. Works after `down` or a crash. |
+| `coxia status [ENV] [--json]` | Shows each process and service of every env with state, or of one env. It prints nothing when nothing has been started. |
+| `coxia logs [NAMES...] [--env ENV] [-f] [--except NAMES] [--since DURATION] [--grep TEXT] [--timestamps] [--json]` | Merges the logs of processes and containers. `NAMES` are process names, service names or views; with none, the env's `logs.default` or everything. `--except` takes one name per flag or a comma list. `--since` takes `<n>s`, `<n>m`, `<n>h` or `<n>d`; lines without a timestamp always pass. `--grep` is a plain substring. `--timestamps` adds local `HH:MM:SS.mmm`. `-f` follows. The command works after `down` or a crash. |
 | `coxia list [GROUP] [--here] [--format NAME] [--json]` | Lists env names. `--here` keeps envs that apply to the current directory. `--format` renders through a format and cannot be combined with `--json`. |
 | `coxia plugins [--json]` | Lists loaded plugins and what each provides. |
 | `coxia exclude [--json]` | Adds `.coxia.lua` and the env files of this repository's processes to its `.git/info/exclude`, and prints what it added. Exits 2 outside a git repository. |
@@ -212,7 +212,7 @@ Every `--json` output is a single JSON document with `"version": 1`, except `log
 | 1 | The command ran and failed: a process or container did not become ready, a plugin function raised an error, a hook failed, an I/O error. |
 | 2 | Bad usage or bad configuration: unknown env or flag, an invalid or untrusted config file, a plugin that fails to load, a tracked env file. |
 
-Errors go to stderr, prefixed with `coxia:`.
+Coxia writes errors to stderr, prefixed with `coxia:`.
 
 ## Built-in plugins
 
@@ -222,7 +222,7 @@ The default runner. It starts the command with `sh` in its own process group, wi
 
 ### tmux
 
-Needs tmux 3.2 or later. Each env gets a tmux session named `coxia-<env>`. Contributions:
+This plugin needs tmux 3.2 or later. Each env gets a tmux session named `coxia-<env>`. Contributions:
 
 - Runner `tmux`: the process runs in its own window.
 - Env setting `tmux = { windows = { ... } }`, a list of windows in layout order. Each window has a `name` and exactly one of:
@@ -251,7 +251,7 @@ env "shop-web" {
 
 ### postgres
 
-A service kind that runs PostgreSQL. Images older than 18 are not supported (the data volume path differs).
+This service kind runs PostgreSQL. Images older than 18 are not supported (the data volume path differs).
 
 Service options: `port` (default 5432, published on 127.0.0.1 only), `image` (default `postgres:19`), `password` (superuser password; generated and stored when omitted), `ready_timeout` in seconds.
 
@@ -269,7 +269,7 @@ Exports: `host`, `port`, `database`, `user`, `password`, `url` (`postgres://...`
 
 ### keycloak
 
-A service kind that runs Keycloak in `start-dev` mode and keeps one realm in line with your declaration. Running `up` again applies the declaration to an existing realm without removing what you did not declare.
+This service kind runs Keycloak in `start-dev` mode and keeps one realm matching your declaration. Running `up` again applies the declaration to an existing realm without removing what you did not declare.
 
 Service options: `port` (default 8080) and `management_port` (default 9000), both published on 127.0.0.1 only, `image` (default `quay.io/keycloak/keycloak:26.8.2`), `ready_timeout` (default 300 seconds). The admin password is generated once and kept in the plugin's state file, `plugins/keycloak.json`. If a data volume was created with a different password, `up` fails with the steps to reset it.
 

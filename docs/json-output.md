@@ -31,7 +31,7 @@ Nodes in `up`, `down` and `status` have an `id`:
 }
 ```
 
-`nodes` are the processes and services that were brought up, in start order, and always have status `ready`. `runner` is null for services. `summary` holds the lines plugins add (for example the Keycloak users) and is `[]` when there are none.
+`nodes` lists the processes and services that `up` started, in start order. Each has status `ready`. `runner` is null for services. `summary` holds the lines plugins add (for example the Keycloak users) and is `[]` when there are none.
 
 If an `after_up` hook fails, the document is still printed and the exit code is 1.
 
@@ -51,7 +51,7 @@ If an `after_up` hook fails, the document is still printed and the exit code is 
 }
 ```
 
-`nodes` are what was stopped, in stop order, with status `stopped`. `kept` lists shared services left running: `held_by` names the envs still using them, and `keep` is true when the service sets `keep = true`. `summary` is always `[]`. An env that was started only to serve this one and stopped with it is reported in its own entries inside `nodes`.
+`nodes` are what was stopped, in stop order, with status `stopped`. `kept` lists shared services left running: `held_by` names the envs still using them, and `keep` is true when the service sets `keep = true`. `summary` is always `[]`. An env that was started only to serve this one and stopped with it gets its own entries in `nodes`.
 
 ## coxia status
 
@@ -109,13 +109,13 @@ If an `after_up` hook fails, the document is still printed and the exit code is 
 
 ## coxia logs
 
-One line per log line:
+Each log line becomes one JSON line:
 
 ```json
 {"version":1,"source":"api","ts_ms":1796739071568,"line":"hello"}
 ```
 
-`source` is the process or service name. `ts_ms` is the Unix time in milliseconds, or `null` for a line that carries no timestamp. Output is not colored and `--timestamps` is ignored.
+`source` is the process or service name. `ts_ms` is the Unix time in milliseconds, or `null` for a line that carries no timestamp. Output has no color, and `--timestamps` is ignored.
 
 ## coxia exclude
 
