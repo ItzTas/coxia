@@ -5,6 +5,7 @@ use tokio::net::TcpStream;
 use tokio::time::Instant;
 
 use crate::config::{ReadyCheck, ReadyKind};
+use crate::http_client::client_for;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const HTTP_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -17,6 +18,8 @@ pub enum ReadyError {
     Exited { tail: Vec<String> },
     #[error("not ready after {after:?}{}", format_tail(.tail))]
     Timeout { after: Duration, tail: Vec<String> },
+    #[error("cannot build an HTTP client: {0}")]
+    Client(#[from] reqwest::Error),
 }
 
 fn format_tail(tail: &[String]) -> String {
@@ -55,15 +58,15 @@ pub fn log_tail(log: &Path, n: usize) -> Vec<String> {
     lines[start..].to_vec()
 }
 
-async fn check_once(kind: &ReadyKind, log: &Path, client: &reqwest::Client) -> bool {
+async fn check_once(kind: &ReadyKind, log: &Path) -> Result<bool, ReadyError> {
     match kind {
-        ReadyKind::Tcp(port) => TcpStream::connect(("127.0.0.1", *port)).await.is_ok(),
-        ReadyKind::Http(url) => client
-            .get(url)
-            .send()
-            .await
-            .is_ok_and(|response| response.status().as_u16() < 500),
-        ReadyKind::Log(text) => read_lines(log).iter().any(|line| line.contains(text)),
+        ReadyKind::Tcp(port) => Ok(TcpStream::connect(("127.0.0.1", *port)).await.is_ok()),
+        ReadyKind::Http(url) => {
+            let client = client_for(url, Some(HTTP_ATTEMPT_TIMEOUT))?;
+            let reply = client.get(url).send().await;
+            Ok(reply.is_ok_and(|response| response.status().as_u16() < 500))
+        }
+        ReadyKind::Log(text) => Ok(read_lines(log).iter().any(|line| line.contains(text))),
     }
 }
 
@@ -72,10 +75,6 @@ pub async fn wait_ready(
     log: &Path,
     alive: impl Fn() -> bool,
 ) -> Result<(), ReadyError> {
-    let client = reqwest::Client::builder()
-        .timeout(HTTP_ATTEMPT_TIMEOUT)
-        .build()
-        .unwrap_or_default();
     let started = Instant::now();
     loop {
         if !alive() {
@@ -83,7 +82,7 @@ pub async fn wait_ready(
                 tail: log_tail(log, TAIL_LINES),
             });
         }
-        if check_once(&check.kind, log, &client).await {
+        if check_once(&check.kind, log).await? {
             return Ok(());
         }
         if started.elapsed() >= check.timeout {

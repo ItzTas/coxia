@@ -21,7 +21,7 @@ fn closed_port() -> u16 {
         .port()
 }
 
-fn serve_once() -> u16 {
+fn serve_ok_forever() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -66,22 +66,47 @@ env "e" {{ requires = {{ "svc" }}, processes = {{ p = {{ path = "{}", run = "sle
     sandbox
 }
 
+fn through_closed_proxy(sandbox: &Sandbox, proxy: &str) -> std::process::Output {
+    sandbox
+        .coxia_command(sandbox.dir.path(), &["up", "e"])
+        .env("HTTP_PROXY", proxy)
+        .env("http_proxy", proxy)
+        .env("ALL_PROXY", proxy)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn process_http_readiness_ignores_proxy_variables() {
+    let port = serve_ok_forever();
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    sandbox.write_config(&format!(
+        r#"env "e" {{ processes = {{ p = {{
+  path = "{}", run = "sleep 300",
+  ready = {{ http = "http://127.0.0.1:{port}/", timeout = 5 }},
+}} }} }}"#,
+        sandbox.dir.path().display()
+    ));
+    let proxy = format!("http://127.0.0.1:{}", closed_port());
+    let out = through_closed_proxy(&sandbox, &proxy);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn http_request_to_loopback_ignores_proxy_variables() {
-    let port = serve_once();
+    let port = serve_ok_forever();
     for host in ["localhost", "127.0.0.1"] {
         let sandbox = loopback_probe(host, port);
         let _cleanup = Cleanup(&sandbox);
         let proxy = format!("http://127.0.0.1:{}", closed_port());
-        let out = sandbox
-            .coxia_command(sandbox.dir.path(), &["up", "e"])
-            .env("HTTP_PROXY", &proxy)
-            .env("http_proxy", &proxy)
-            .env("ALL_PROXY", &proxy)
-            .env_remove("NO_PROXY")
-            .env_remove("no_proxy")
-            .output()
-            .unwrap();
+        let out = through_closed_proxy(&sandbox, &proxy);
         assert!(
             out.status.success(),
             "{host}: {}",

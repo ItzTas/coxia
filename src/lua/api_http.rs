@@ -6,6 +6,7 @@ use mlua::{Lua, LuaSerdeExt, Table, Value};
 use serde::Deserialize;
 
 use super::require_running;
+use crate::http_client::client_for;
 
 const DEFAULT_TIMEOUT_SECS: f64 = 30.0;
 
@@ -25,24 +26,6 @@ fn form_encode(form: &BTreeMap<String, String>) -> String {
     let mut url = reqwest::Url::parse("http://form.invalid/").expect("static url");
     url.query_pairs_mut().extend_pairs(form);
     url.query().unwrap_or_default().to_string()
-}
-
-fn is_loopback(url: &reqwest::Url) -> bool {
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    host == "localhost"
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-}
-
-fn client_for(url: &str) -> reqwest::Client {
-    let direct = reqwest::Url::parse(url).is_ok_and(|url| is_loopback(&url));
-    let builder = reqwest::Client::builder();
-    let builder = if direct { builder.no_proxy() } else { builder };
-    builder.build().unwrap_or_default()
 }
 
 fn build(client: &reqwest::Client, opts: RequestOpts) -> mlua::Result<reqwest::RequestBuilder> {
@@ -99,7 +82,8 @@ pub fn install(lua: &Lua) -> mlua::Result<Table> {
         lua.create_async_function(|lua, opts: Value| async move {
             require_running(&lua, "http.request")?;
             let opts: RequestOpts = lua.from_value(opts)?;
-            let request = build(&client_for(&opts.url), opts)?;
+            let client = client_for(&opts.url, None).map_err(mlua::Error::external)?;
+            let request = build(&client, opts)?;
             let response = match request.send().await {
                 Ok(response) => response,
                 Err(err) => return Ok((None, Some(err.to_string()))),
@@ -115,18 +99,7 @@ pub fn install(lua: &Lua) -> mlua::Result<Table> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_loopback;
     use crate::lua::test_support::running_runtime;
-
-    #[test]
-    fn loopback_hosts_are_recognised() {
-        let loopback = |url: &str| is_loopback(&reqwest::Url::parse(url).unwrap());
-        assert!(loopback("http://localhost:8080/x"));
-        assert!(loopback("http://127.0.0.1/"));
-        assert!(loopback("http://[::1]:9000/"));
-        assert!(!loopback("http://example.com/"));
-        assert!(!loopback("http://10.0.0.1/"));
-    }
 
     #[tokio::test]
     async fn http_request_returns_nil_and_message_when_refused() {

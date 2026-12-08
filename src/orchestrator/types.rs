@@ -228,6 +228,7 @@ impl From<ReadyError> for Failure {
             ReadyError::Timeout { after, .. } => {
                 Failure::node(format!("not ready after {after:?}"))
             }
+            ReadyError::Client(_) => Failure::node(err.to_string()),
         }
     }
 }
