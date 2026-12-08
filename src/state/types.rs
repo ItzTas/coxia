@@ -24,6 +24,8 @@ pub struct NodeState {
     pub log: Option<PathBuf>,
     pub stop_grace_secs: u64,
     pub started_at_ms: u64,
+    #[serde(default)]
+    pub start_order: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

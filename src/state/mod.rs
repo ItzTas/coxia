@@ -102,6 +102,24 @@ impl StateStore {
         write_json(&self.env_file(&state.name), state)
     }
 
+    pub fn env_names(&self) -> Result<Vec<String>, StateError> {
+        let dir = self.dir.join("envs");
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(io_error(&dir)(err)),
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let file = entry.file_name().into_string().ok()?;
+                file.strip_suffix(".json").map(str::to_string)
+            })
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
     pub fn remove_env(&self, env: &str) -> Result<(), StateError> {
         let file = self.env_file(env);
         match std::fs::remove_file(&file) {
@@ -201,6 +219,7 @@ mod tests {
                 log: None,
                 stop_grace_secs: 5,
                 started_at_ms: 1,
+                start_order: 1,
             },
         );
         state
@@ -232,6 +251,15 @@ mod tests {
         shared.holders.insert("keycloak".into(), vec!["a".into()]);
         store.write_shared(&shared).unwrap();
         assert_eq!(store.read_shared().unwrap(), shared);
+    }
+
+    #[test]
+    fn env_names_lists_state_files_sorted() {
+        let (store, _dir) = store();
+        assert!(store.env_names().unwrap().is_empty());
+        store.write_env(&running_state("b")).unwrap();
+        store.write_env(&running_state("a:x")).unwrap();
+        assert_eq!(store.env_names().unwrap(), ["a:x", "b"]);
     }
 
     #[test]
