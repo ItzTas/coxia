@@ -33,50 +33,143 @@ local function superuser_password(svc, ctx)
   return stored_password(ctx, "superuser:" .. svc.project, svc.options.password)
 end
 
+local RESERVED_ROLES = {
+  public = true,
+  none = true,
+  current_user = true,
+  session_user = true,
+  current_role = true,
+}
+
 local function user_of(c)
   return c.user or c.database
 end
 
-local function user_password(svc, c, ctx)
-  return stored_password(ctx, "role:" .. svc.project .. ":" .. c.database, c.password)
+local function user_label(c)
+  return c.user and "user" or "database"
+end
+
+local function require_contribution(svc, c, ctx)
+  if not c or not c.database then
+    error(
+      "postgres: env `"
+        .. ctx.env
+        .. "` needs `database` or `use` for service `"
+        .. svc.name
+        .. "`"
+    )
+  end
+end
+
+local function check_user(user)
+  if RESERVED_ROLES[user] or user:sub(1, 3) == "pg_" then
+    error("postgres: `user` `" .. user .. "` is reserved by PostgreSQL")
+  end
+end
+
+local function role_password(svc, c, ctx)
+  local user = user_of(c)
+  if not c.password then
+    return stored_password(ctx, "role:" .. svc.project .. ":" .. user, nil)
+  end
+  local key = "declared:" .. svc.project .. ":" .. user
+  local hash = coxia.hash.sha256(c.password)
+  local earlier = ctx.store:get(key)
+  if earlier and earlier.env ~= ctx.env and earlier.hash ~= hash then
+    error(
+      "postgres: envs `"
+        .. earlier.env
+        .. "` and `"
+        .. ctx.env
+        .. "` declare different passwords for the role `"
+        .. user
+        .. "`"
+    )
+  end
+  ctx.store:set(key, { env = ctx.env, hash = hash })
+  return c.password
 end
 
 local function seed_key(svc, c, file)
   return "seed:" .. svc.project .. ":" .. c.database .. ":" .. file
 end
 
-local function set_line(name, value)
-  if value:find("[\r\n]") then
-    error("postgres: `" .. name .. "` cannot contain a newline")
+local SENTINEL = "coxia:done"
+local ADMIN_PRELUDE = "\\set VERBOSITY terse\nset log_min_error_statement = panic;\n"
+
+local function set_line(var)
+  if var.value:find("[%z\r\n]") then
+    error("postgres: `" .. var.label .. "` cannot contain a NUL byte or a newline")
   end
-  local escaped = value:gsub("[\\']", "\\%0")
-  return "\\set " .. name .. " '" .. escaped .. "'\n"
+  local escaped = var.value:gsub("[\\']", "\\%0")
+  return "\\set " .. var.name .. " '" .. escaped .. "'\n"
 end
 
-local function psql(svc, ctx, args, vars, sql)
-  local argv = { "psql", "-v", "ON_ERROR_STOP=1", "-tA" }
+local function scrub(text, secrets)
+  for _, secret in ipairs(secrets) do
+    for _, form in ipairs({ secret, (secret:gsub("[\\']", "\\%0")) }) do
+      local out, from = {}, 1
+      while true do
+        local first, last = text:find(form, from, true)
+        if not first then
+          break
+        end
+        out[#out + 1] = text:sub(from, first - 1)
+        out[#out + 1] = "***"
+        from = last + 1
+      end
+      out[#out + 1] = text:sub(from)
+      text = table.concat(out)
+    end
+  end
+  return text
+end
+
+local function run(svc, ctx, args, script, secrets)
+  local argv = { "psql", "-v", "ON_ERROR_STOP=1", "-q", "-tA" }
   for _, arg in ipairs(args) do
     argv[#argv + 1] = arg
   end
-  local script = {}
-  for name, value in pairs(vars) do
-    script[#script + 1] = set_line(name, value)
-  end
-  script[#script + 1] = sql
   local result =
-    coxia.compose.exec(svc.name, argv, { env = ctx.env, stdin = table.concat(script) })
-  if result.code ~= 0 then
-    error("postgres: psql failed: " .. result.stderr)
+    coxia.compose.exec(svc.name, argv, { env = ctx.env, stdin = script .. "\\echo " .. SENTINEL .. "\n" })
+  local finished = result.stdout:find(SENTINEL, 1, true) ~= nil
+  return {
+    ok = result.code == 0 and finished,
+    stdout = result.stdout,
+    stderr = scrub(result.stderr, secrets),
+  }
+end
+
+local function failure(what, result)
+  local detail = result.stderr:gsub("%s+$", "")
+  if detail == "" then
+    detail = "the script was cut short"
+  end
+  error("postgres: " .. what .. ": " .. detail)
+end
+
+local function admin(svc, ctx, vars, sql)
+  local lines, secrets = { ADMIN_PRELUDE }, {}
+  for _, var in ipairs(vars) do
+    lines[#lines + 1] = set_line(var)
+    if var.secret then
+      secrets[#secrets + 1] = var.value
+    end
+  end
+  lines[#lines + 1] = sql .. "\n"
+  local result = run(svc, ctx, { "-U", SUPERUSER, "-d", "postgres" }, table.concat(lines), secrets)
+  if not result.ok then
+    failure("psql failed", result)
   end
   return result.stdout
 end
 
-local function admin(svc, ctx, vars, sql)
-  return psql(svc, ctx, { "-U", SUPERUSER, "-d", "postgres" }, vars, sql)
+local function exists(svc, ctx, vars, sql)
+  return admin(svc, ctx, vars, sql):match("^%s*1%s") ~= nil
 end
 
-local function exists(svc, ctx, vars, sql)
-  return admin(svc, ctx, vars, sql):match("^%s*1%s*$") ~= nil
+local function conninfo(db)
+  return "dbname='" .. db:gsub("[\\']", "\\%0") .. "'"
 end
 
 local function percent_encode(text)
@@ -116,7 +209,7 @@ return coxia.plugin {
       fragment = function(svc, ctx)
         return {
           image = svc.options.image or IMAGE,
-          ports = { port_of(svc) .. ":5432" },
+          ports = { "127.0.0.1:" .. port_of(svc) .. ":5432" },
           environment = { POSTGRES_PASSWORD = superuser_password(svc, ctx) },
           volumes = { "data:/var/lib/postgresql" },
         }
@@ -130,19 +223,24 @@ return coxia.plugin {
         return result.code == 0
       end,
       apply = function(svc, c, ctx)
-        if not c.database then
-          error("postgres: a contribution needs `database` or `use`")
-        end
+        require_contribution(svc, c, ctx)
         local user = user_of(c)
-        local password = user_password(svc, c, ctx)
-        local vars = { name = user, pw = password }
-        if not exists(svc, ctx, vars, "select 1 from pg_roles where rolname = :'name'") then
-          admin(svc, ctx, vars, "create role :\"name\" login password :'pw'")
+        check_user(user)
+        local password = role_password(svc, c, ctx)
+        local role = {
+          { name = "name", value = user, label = user_label(c) },
+          { name = "pw", value = password, label = "password", secret = true },
+        }
+        if not exists(svc, ctx, role, "select 1 from pg_roles where rolname = :'name';") then
+          admin(svc, ctx, role, "create role :\"name\" login password :'pw';")
         end
-        admin(svc, ctx, vars, "alter role :\"name\" with login password :'pw'")
-        local db_vars = { name = user, db = c.database }
-        if not exists(svc, ctx, db_vars, "select 1 from pg_database where datname = :'db'") then
-          admin(svc, ctx, db_vars, "create database :\"db\" owner :\"name\"")
+        admin(svc, ctx, role, "alter role :\"name\" with login password :'pw';")
+        local database = {
+          { name = "name", value = user, label = user_label(c) },
+          { name = "db", value = c.database, label = "database" },
+        }
+        if not exists(svc, ctx, database, "select 1 from pg_database where datname = :'db';") then
+          admin(svc, ctx, database, "create database :\"db\" owner :\"name\";")
           for _, file in ipairs(c.seed and c.seed.files or {}) do
             ctx.store:set(seed_key(svc, c, file), "")
           end
@@ -152,6 +250,9 @@ return coxia.plugin {
         return c.seed and { c.seed.after } or {}
       end,
       late = function(svc, c, ctx)
+        if not c then
+          return
+        end
         for _, file in ipairs(c.seed and c.seed.files or {}) do
           local content = coxia.fs.read(resolve_seed_path(ctx, file))
           if not content then
@@ -160,15 +261,20 @@ return coxia.plugin {
           local hash = coxia.hash.sha256(content)
           local key = seed_key(svc, c, file)
           if ctx.store:get(key) ~= hash then
-            psql(svc, ctx, { "-U", user_of(c), "-d", c.database }, {}, content)
+            local args = { "-1", "-U", user_of(c), "-d", conninfo(c.database), "-f", "-" }
+            local result = run(svc, ctx, args, content .. "\n", {})
+            if not result.ok then
+              failure("seed `" .. file .. "` failed", result)
+            end
             ctx.store:set(key, hash)
           end
         end
       end,
       exports = function(svc, c, ctx)
+        require_contribution(svc, c, ctx)
         local port = port_of(svc)
         local user = user_of(c)
-        local password = user_password(svc, c, ctx)
+        local password = role_password(svc, c, ctx)
         return {
           host = "localhost",
           port = port,
@@ -182,7 +288,7 @@ return coxia.plugin {
             port,
             percent_encode(c.database)
           ),
-          jdbc_url = string.format("jdbc:postgresql://localhost:%d/%s", port, c.database),
+          jdbc_url = string.format("jdbc:postgresql://localhost:%d/%s", port, percent_encode(c.database)),
         }
       end,
     },
