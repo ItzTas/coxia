@@ -7,4 +7,6 @@ pub mod lua;
 pub mod paths;
 pub mod plugins;
 pub mod schema;
+pub mod select;
+pub mod state;
 pub mod trust;

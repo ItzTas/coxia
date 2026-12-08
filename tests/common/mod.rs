@@ -19,7 +19,7 @@ impl Sandbox {
     pub fn write_config(&self, lua: &str) {
         let dir = self.dir.path().join("config").join("coxia");
         std::fs::create_dir_all(&dir).expect("create config dir");
-        std::fs::write(dir.join("config.lua"), lua).expect("write config");
+        std::fs::write(dir.join("init.lua"), lua).expect("write config");
     }
 
     pub fn coxia(&self, args: &[&str]) -> Output {

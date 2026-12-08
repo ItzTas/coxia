@@ -1,0 +1,189 @@
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+use globset::GlobBuilder;
+
+use crate::app::App;
+use crate::config::EnvDef;
+use crate::paths::Paths;
+
+const GLOB_CHARS: [char; 4] = ['*', '?', '[', '{'];
+
+#[derive(Debug, thiserror::Error)]
+pub enum SelectError {
+    #[error("no environment named `{name}`")]
+    NoSuchEnv { name: String },
+    #[error("no environment applies to {}", .cwd.display())]
+    NoneHere { cwd: PathBuf },
+    #[error("several environments apply here, name one of: {}", .candidates.join(", "))]
+    Ambiguous { candidates: Vec<String> },
+    #[error("`{input}` is not one of the listed environments")]
+    BadChoice { input: String },
+    #[error("reading the choice: {0}")]
+    Input(#[from] std::io::Error),
+}
+
+fn canonical_pattern(pattern: &str, paths: &Paths) -> String {
+    let expanded = paths.expand_home(pattern).display().to_string();
+    let glob_at = expanded.find(GLOB_CHARS).unwrap_or(expanded.len());
+    let Some(split) = expanded[..glob_at].rfind('/') else {
+        return expanded;
+    };
+    let (fixed, rest) = expanded.split_at(split);
+    let root = if fixed.is_empty() { "/" } else { fixed };
+    match std::fs::canonicalize(root) {
+        Ok(real) => format!("{}{rest}", real.display().to_string().trim_end_matches('/')),
+        Err(_) => expanded,
+    }
+}
+
+fn matches(pattern: &str, candidate: &Path) -> bool {
+    GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .build()
+        .is_ok_and(|glob| glob.compile_matcher().is_match(candidate))
+}
+
+pub fn applies_here(env: &EnvDef, cwd: &Path, paths: &Paths) -> bool {
+    let here = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    env.applies.iter().any(|pattern| {
+        let pattern = canonical_pattern(pattern, paths);
+        here.ancestors()
+            .any(|candidate| matches(&pattern, candidate))
+    })
+}
+
+fn choose(candidates: Vec<String>) -> Result<String, SelectError> {
+    let mut err = std::io::stderr().lock();
+    writeln!(err, "Several environments apply here:")?;
+    for (index, name) in candidates.iter().enumerate() {
+        writeln!(err, "  {}) {name}", index + 1)?;
+    }
+    write!(err, "Choose one: ")?;
+    err.flush()?;
+    let mut input = String::new();
+    std::io::stdin().lock().read_line(&mut input)?;
+    let input = input.trim();
+    input
+        .parse::<usize>()
+        .ok()
+        .and_then(|number| number.checked_sub(1))
+        .and_then(|index| candidates.get(index))
+        .cloned()
+        .ok_or_else(|| SelectError::BadChoice {
+            input: input.to_string(),
+        })
+}
+
+pub fn resolve_env(
+    app: &App,
+    name: Option<&str>,
+    interactive: bool,
+) -> Result<String, SelectError> {
+    if let Some(name) = name {
+        return match app.config.envs.contains_key(name) {
+            true => Ok(name.to_string()),
+            false => Err(SelectError::NoSuchEnv {
+                name: name.to_string(),
+            }),
+        };
+    }
+    let mut candidates: Vec<String> = app
+        .config
+        .envs
+        .values()
+        .filter(|env| applies_here(env, &app.cwd, &app.paths))
+        .map(|env| env.name.clone())
+        .collect();
+    match candidates.len() {
+        0 => Err(SelectError::NoneHere {
+            cwd: app.cwd.clone(),
+        }),
+        1 => Ok(candidates.remove(0)),
+        _ if interactive => choose(candidates),
+        _ => Err(SelectError::Ambiguous { candidates }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Vars;
+    use std::collections::BTreeMap;
+
+    fn paths(home: &Path) -> Paths {
+        Paths::from_vars(|key| (key == "HOME").then(|| home.display().to_string())).unwrap()
+    }
+
+    fn env(applies: &[String]) -> EnvDef {
+        EnvDef {
+            name: "e".into(),
+            origin: PathBuf::new(),
+            applies: applies.to_vec(),
+            groups: Vec::new(),
+            requires: Vec::new(),
+            runner: None,
+            vars: Vars::Table(BTreeMap::new()),
+            processes: BTreeMap::new(),
+            contributions: BTreeMap::new(),
+            logs: Default::default(),
+            plugin_settings: BTreeMap::new(),
+        }
+    }
+
+    fn tree() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("x/y-api")).unwrap();
+        std::fs::create_dir_all(root.join("repo-a/src/deep")).unwrap();
+        (dir, root)
+    }
+
+    #[test]
+    fn star_does_not_cross_slashes() {
+        let (_dir, root) = tree();
+        let paths = paths(&root);
+        let pattern = [format!("{}/*-api", root.display())];
+        assert!(!applies_here(&env(&pattern), &root.join("x/y-api"), &paths));
+        let flat = [format!("{}/x/*-api", root.display())];
+        assert!(applies_here(&env(&flat), &root.join("x/y-api"), &paths));
+    }
+
+    #[test]
+    fn a_parent_directory_matches() {
+        let (_dir, root) = tree();
+        let paths = paths(&root);
+        let pattern = [format!("{}/repo-*", root.display())];
+        assert!(applies_here(
+            &env(&pattern),
+            &root.join("repo-a/src/deep"),
+            &paths
+        ));
+    }
+
+    #[test]
+    fn tilde_expands_to_home() {
+        let (_dir, root) = tree();
+        let paths = paths(&root);
+        let pattern = ["~/repo-*".to_string()];
+        assert!(applies_here(
+            &env(&pattern),
+            &root.join("repo-a/src"),
+            &paths
+        ));
+    }
+
+    #[test]
+    fn symlinked_pattern_roots_still_match() {
+        let (_dir, root) = tree();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(root.join("repo-a"), &link).unwrap();
+        let paths = paths(&root);
+        let pattern = [format!("{}/*", link.display())];
+        assert!(applies_here(
+            &env(&pattern),
+            &root.join("repo-a/src/deep"),
+            &paths
+        ));
+    }
+}

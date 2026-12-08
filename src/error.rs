@@ -17,6 +17,10 @@ pub enum Error {
     Config(#[from] crate::config::ConfigError),
     #[error(transparent)]
     Trust(#[from] crate::trust::TrustError),
+    #[error(transparent)]
+    State(#[from] crate::state::StateError),
+    #[error(transparent)]
+    Select(#[from] crate::select::SelectError),
 }
 
 impl Error {
@@ -32,6 +36,8 @@ impl Error {
             Error::Config(_) => 2,
             Error::Trust(crate::trust::TrustError::Untrusted { .. }) => 2,
             Error::Trust(_) => 1,
+            Error::State(_) => 1,
+            Error::Select(_) => 2,
         }
     }
 }
