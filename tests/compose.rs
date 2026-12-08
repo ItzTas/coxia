@@ -351,7 +351,8 @@ env "b" { requires = { "svc" }, processes = {} }"#,
     stack.ok(&["up", "b"]);
     assert_eq!(stack.shared_holders()["svc"], serde_json::json!(["a", "b"]));
 
-    stack.ok(&["down", "a"]);
+    let out = stack.ok(&["down", "a"]);
+    assert_eq!(stdout(&out), "✓ svc  kept (held by b)\n");
     assert!(stack.running(&shared, "svc"));
     assert_eq!(stack.shared_holders()["svc"], serde_json::json!(["b"]));
 
@@ -359,6 +360,7 @@ env "b" { requires = { "svc" }, processes = {} }"#,
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["nodes"][0]["id"], "service:svc");
     assert_eq!(doc["nodes"][0]["status"], "stopped");
+    assert_eq!(doc["kept"], serde_json::json!([]));
     assert_eq!(stack.container(&shared, "svc").unwrap().state, "exited");
     assert!(stack.shared_holders().get("svc").is_none());
 }
@@ -377,8 +379,16 @@ env "a" { requires = { "svc" }, processes = {} }"#,
     let out = stack.ok(&["down", "a", "--json"]);
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["nodes"], serde_json::json!([]));
+    assert_eq!(
+        doc["kept"],
+        serde_json::json!([{ "id": "service:svc", "held_by": [], "keep": true }])
+    );
     assert!(stack.running(&shared, "svc"));
     assert!(stack.shared_holders().get("svc").is_none());
+
+    stack.ok(&["up", "a"]);
+    let out = stack.ok(&["down", "a"]);
+    assert_eq!(stdout(&out), "✓ svc  kept (keep = true)\n");
 }
 
 #[test]

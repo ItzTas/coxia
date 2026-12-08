@@ -33,6 +33,7 @@ pub async fn down_cmd(_app_args: &AppArgs, args: DownArgs) -> Result<(), Error> 
             "version": 1,
             "env": report.env,
             "nodes": report.nodes,
+            "kept": report.kept,
             "summary": [],
         });
         println!("{document}");
@@ -40,6 +41,9 @@ pub async fn down_cmd(_app_args: &AppArgs, args: DownArgs) -> Result<(), Error> 
     }
     for node in &report.nodes {
         println!("✓ {}  stopped", node.name);
+    }
+    for node in &report.kept {
+        println!("✓ {}  kept ({})", node.name, node.reason());
     }
     Ok(())
 }

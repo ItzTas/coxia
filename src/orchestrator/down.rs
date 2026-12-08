@@ -7,7 +7,7 @@ use crate::state::{EnvState, FileLock, NodeState, NodeStatus, StateStore};
 
 use super::containers::{Holding, prune_holders};
 use super::runner::Runners;
-use super::types::{DownError, DownReport, NodeReport};
+use super::types::{DownError, DownReport, KeptNode, NodeReport};
 
 const LOCK_ATTEMPTS: usize = 3;
 
@@ -75,6 +75,13 @@ struct Downer<'a> {
     force: bool,
     visiting: BTreeSet<String>,
     nodes: Vec<NodeReport>,
+    kept: Vec<KeptNode>,
+}
+
+enum Outcome {
+    Stopped,
+    Kept { held_by: Vec<String>, keep: bool },
+    Skipped,
 }
 
 impl Downer<'_> {
@@ -123,65 +130,77 @@ impl Downer<'_> {
         order.sort_by_key(|name| std::cmp::Reverse(state.nodes[name].start_order));
         for name in order {
             let node = state.nodes[&name].clone();
-            let stopped = self.stop_node(&state.name, &node).await?;
+            let outcome = self.stop_node(&state.name, &node).await?;
             if let Some(entry) = state.nodes.get_mut(&name) {
                 entry.status = NodeStatus::Stopped;
             }
             self.store.write_env(&state)?;
-            if !stopped {
-                continue;
+            let name = name
+                .strip_prefix("service:")
+                .map_or(name.clone(), str::to_string);
+            match outcome {
+                Outcome::Stopped => self.nodes.push(NodeReport {
+                    name,
+                    id: node.id,
+                    status: NodeStatus::Stopped,
+                    runner: node.runner,
+                    url: node.url,
+                }),
+                Outcome::Kept { held_by, keep } => self.kept.push(KeptNode {
+                    name,
+                    id: node.id,
+                    held_by,
+                    keep,
+                }),
+                Outcome::Skipped => {}
             }
-            self.nodes.push(NodeReport {
-                name: name
-                    .strip_prefix("service:")
-                    .map_or(name.clone(), str::to_string),
-                id: node.id,
-                status: NodeStatus::Stopped,
-                runner: node.runner,
-                url: node.url,
-            });
         }
         Ok(())
     }
 
-    async fn stop_node(&self, env: &str, node: &NodeState) -> Result<bool, DownError> {
+    async fn stop_node(&self, env: &str, node: &NodeState) -> Result<Outcome, DownError> {
         if let Some(container) = ContainerRef::of(node) {
             return self.stop_container(env, &container).await;
         }
         let Some(runner) = &node.runner else {
-            return Ok(false);
+            return Ok(Outcome::Skipped);
         };
         if !node.handle.is_null() && node.status != NodeStatus::Stopped {
             self.runners
                 .stop(runner, &node.handle, node.stop_grace_secs)
                 .await?;
         }
-        Ok(true)
+        Ok(Outcome::Stopped)
     }
 
-    async fn stop_container(&self, env: &str, container: &ContainerRef) -> Result<bool, DownError> {
-        if container.shared && !self.last_holder(env, &container.service).await? {
-            return Ok(false);
+    async fn stop_container(
+        &self,
+        env: &str,
+        container: &ContainerRef,
+    ) -> Result<Outcome, DownError> {
+        if container.shared {
+            let holding = Holding::Leave(env);
+            let held_by =
+                prune_holders(&self.runners, self.store, &container.service, holding).await?;
+            let keep = self.keeps(&container.service);
+            if keep || !held_by.is_empty() {
+                return Ok(Outcome::Kept { held_by, keep });
+            }
         }
         let project = ComposeProject::open(&self.app.paths.state_dir, &container.project)?;
         if !project.services.contains_key(&container.service) {
-            return Ok(false);
+            return Ok(Outcome::Skipped);
         }
         compose(&project, &["stop", &container.service]).await?;
-        Ok(true)
+        Ok(Outcome::Stopped)
     }
 
-    async fn last_holder(&self, env: &str, service: &str) -> Result<bool, DownError> {
-        let holding = Holding::Leave(env);
-        let rest = prune_holders(&self.runners, self.store, service, holding).await?;
-        let last = rest.is_empty();
-        let keep = self
-            .app
+    fn keeps(&self, service: &str) -> bool {
+        self.app
             .config
             .services
             .get(service)
-            .is_some_and(|def| def.shared && def.keep);
-        Ok(last && !keep)
+            .is_some_and(|def| def.shared && def.keep)
     }
 
     async fn release(&mut self, env: &str) -> Result<(), DownError> {
@@ -219,10 +238,12 @@ pub async fn down(app: &App, env: &str, force: bool) -> Result<DownReport, DownE
         force,
         visiting: BTreeSet::new(),
         nodes: Vec::new(),
+        kept: Vec::new(),
     };
     downer.down_env(env).await?;
     Ok(DownReport {
         env: env.to_string(),
         nodes: downer.nodes,
+        kept: downer.kept,
     })
 }

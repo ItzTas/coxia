@@ -27,9 +27,28 @@ pub struct UpReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct KeptNode {
+    #[serde(skip)]
+    pub name: String,
+    pub id: String,
+    pub held_by: Vec<String>,
+    pub keep: bool,
+}
+
+impl KeptNode {
+    pub fn reason(&self) -> String {
+        if self.held_by.is_empty() {
+            return "keep = true".to_string();
+        }
+        format!("held by {}", self.held_by.join(", "))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DownReport {
     pub env: String,
     pub nodes: Vec<NodeReport>,
+    pub kept: Vec<KeptNode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
