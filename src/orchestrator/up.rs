@@ -224,6 +224,7 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
                 }
                 Err(Failure::Cancelled) => {}
                 Err(err) => {
+                    let _ = cancel_tx.send(true);
                     failure.get_or_insert((id, err));
                 }
             },
@@ -243,6 +244,9 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
         return Err(UpError::Interrupted {
             env: env.to_string(),
         });
+    }
+    if failure.is_some() {
+        run.fail_starting_services()?;
     }
     match failure {
         Some((id, Failure::Node { reason, log_tail })) => {

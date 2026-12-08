@@ -2,7 +2,7 @@ mod common;
 
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::Sandbox;
 use coxia::lua::proc::{ProcHandle, alive};
@@ -302,6 +302,31 @@ fn failing_process_reports_tail_and_keeps_others() {
     assert!(message.contains("process:bad@e"), "{message}");
     assert!(message.contains("boom"), "{message}");
     assert!(alive(&node_handle(&sandbox, "e", "good")));
+}
+
+#[test]
+fn a_failed_node_ends_up_without_waiting_for_the_others() {
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    let path = dir(&sandbox);
+    sandbox.write_config(&format!(
+        r#"env "e" {{ processes = {{
+  bad = {{ path = "{path}", run = "echo boom; exit 3", ready = {{ log = "never", timeout = 10 }} }},
+  slow = {{ path = "{path}", run = "echo waiting; sleep 300", ready = {{ log = "never", timeout = 8 }} }},
+}} }}"#
+    ));
+    let started = Instant::now();
+    let out = sandbox.coxia(&["up", "e"]);
+    let took = started.elapsed();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(took < Duration::from_secs(2), "up took {took:?}");
+    assert!(stderr(&out).contains("process:bad@e"), "{}", stderr(&out));
+    let slow = node_handle(&sandbox, "e", "slow");
+    assert!(alive(&slow));
+
+    let out = sandbox.coxia(&["down", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!alive(&slow));
 }
 
 #[test]
