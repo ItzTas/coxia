@@ -1,3 +1,4 @@
+mod api_compose;
 mod api_exec;
 mod api_fs;
 mod api_hash;
@@ -13,6 +14,7 @@ pub mod test_support;
 mod types;
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use mlua::Lua;
 
@@ -31,6 +33,7 @@ pub fn new_runtime(paths: &Paths) -> mlua::Result<Lua> {
         config_dir: paths.config_dir.clone(),
         state_dir: paths.state_dir.clone(),
         allowed_roots: RefCell::new(vec![paths.config_dir.clone(), paths.state_dir.clone()]),
+        services: RefCell::new(BTreeMap::new()),
     });
     lua.set_app_data(Phase::Loading);
 
@@ -49,6 +52,7 @@ pub fn new_runtime(paths: &Paths) -> mlua::Result<Lua> {
     coxia.set("wait", api_wait::install(&lua)?)?;
     coxia.set("fs", api_fs::install(&lua)?)?;
     coxia.set("hash", api_hash::install(&lua)?)?;
+    coxia.set("compose", api_compose::install(&lua)?)?;
     coxia.set("schema", crate::schema::install(&lua)?)?;
     coxia.set(
         "plugin",

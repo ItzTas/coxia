@@ -167,6 +167,17 @@ async fn checked(
     })
 }
 
+pub async fn exec(
+    project: &ComposeProject,
+    service: &str,
+    argv: &[String],
+    stdin: Option<&str>,
+) -> Result<ComposeOutput, ComposeError> {
+    let mut args = vec!["exec", "-T", service];
+    args.extend(argv.iter().map(String::as_str));
+    run(Command::new(DOCKER), project, &args, stdin).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

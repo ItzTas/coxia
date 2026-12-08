@@ -130,6 +130,7 @@ impl App {
         let (decls, skipped) = (loader.decls, loader.skipped);
         let config = build_config(decls, &registry, &paths)?;
         allow_process_paths(&lua, &config);
+        register_services(&lua, &config);
         Ok(App {
             paths,
             lua,
@@ -139,6 +140,17 @@ impl App {
             cwd,
         })
     }
+}
+
+fn register_services(lua: &Lua, config: &Config) {
+    let Some(ctx) = lua.app_data_ref::<LuaCtx>() else {
+        return;
+    };
+    let services = config
+        .services
+        .values()
+        .map(|service| (service.name.clone(), service.shared));
+    ctx.services.borrow_mut().extend(services);
 }
 
 fn allow_process_paths(lua: &Lua, config: &Config) {
