@@ -80,6 +80,7 @@ pub struct PluginRegistry {
     pub formats: BTreeMap<String, FormatImpl>,
     pub hooks: Vec<HookImpl>,
     pub env_settings: BTreeMap<String, Schema>,
+    pub checks: BTreeMap<String, Function>,
 }
 
 #[derive(Debug, thiserror::Error)]

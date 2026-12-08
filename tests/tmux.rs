@@ -262,7 +262,7 @@ impl FakeTmux {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{0}'\nprintf '%s\\n' \"$TMUX_TMPDIR\" > '{0}.dir'\n",
                 record.display()
             ),
         )
@@ -279,9 +279,7 @@ impl FakeTmux {
 
     fn attach(&self, inside: Option<&str>, args: &[&str]) -> Output {
         let mut command = self.sandbox.coxia_command(self.sandbox.dir.path(), args);
-        command
-            .env("PATH", &self.path)
-            .env("TMUX_TMPDIR", self.sandbox.dir.path());
+        command.env("PATH", &self.path);
         if let Some(socket) = inside {
             command.env("TMUX", socket);
         }
@@ -316,4 +314,182 @@ fn attach_without_a_name_needs_an_env_here() {
     let out = fake.attach(None, &["tmux", "attach"]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("tmux"), "{}", stderr(&out));
+}
+
+#[test]
+fn coxia_runs_tmux_with_a_private_socket_dir() {
+    let fake = FakeTmux::new();
+    let out = fake.attach(None, &["tmux", "attach", "a.b"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let used = std::fs::read_to_string(format!("{}.dir", fake.record.display())).unwrap();
+    assert_eq!(used.trim(), fake.sandbox.dir.path().display().to_string());
+}
+
+fn failing_config(tmux: &Tmux, process_extra: &str, windows: &str) {
+    tmux.sandbox.write_config(&format!(
+        r#"env "e" {{
+  processes = {{ p = {{ path = "{}", run = "sleep 300", {process_extra} }} }},
+  tmux = {{ windows = {{ {windows} }} }},
+}}"#,
+        tmux.dir()
+    ));
+}
+
+#[test]
+fn bad_windows_are_config_errors_naming_env_plugin_and_window() {
+    let cases = [
+        ("", r#"{ name = "w1", proc = "p", cmd = "x" }"#, "w1"),
+        ("", r#"{ name = "w2", proc = "ghost" }"#, "w2"),
+        (
+            "",
+            r#"{ name = "d", cmd = "x" }, { name = "d", cmd = "y" }"#,
+            "d",
+        ),
+        ("", r#"{ name = "w4" }"#, "w4"),
+        (
+            r#"runner = "background","#,
+            r#"{ name = "w5", proc = "p" }"#,
+            "w5",
+        ),
+        ("", r#"{ name = "w6", cmd = "x", bogus = 1 }"#, "bogus"),
+    ];
+    for (process_extra, windows, needle) in cases {
+        let tmux = Tmux::new(&[]);
+        failing_config(&tmux, process_extra, windows);
+        for args in [["list", "--json"], ["up", "e"]] {
+            let out = tmux.coxia(&args);
+            assert_eq!(out.status.code(), Some(2), "{windows}: {}", stderr(&out));
+            let message = stderr(&out);
+            for expected in ["e", "tmux", needle] {
+                assert!(message.contains(expected), "{windows}: {message}");
+            }
+        }
+    }
+}
+
+#[test]
+fn cmd_may_come_with_dir() {
+    let tmux = Tmux::new(&[]);
+    failing_config(&tmux, "", r#"{ name = "w", cmd = "x", dir = "p" }"#);
+    let out = tmux.coxia(&["list"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+fn a_variable_name_that_is_not_a_shell_identifier_is_refused() {
+    let tmux = Tmux::new(&["e"]);
+    tmux.sandbox.write_config(&format!(
+        r#"env "e" {{ processes = {{ p = {{ path = "{}", run = "true", runner = "tmux", vars = {{ ["A-B"] = "x" }} }} }} }}"#,
+        tmux.dir()
+    ));
+    let out = tmux.coxia(&["up", "e"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("A-B"), "{}", stderr(&out));
+}
+
+fn pane_pid(tmux: &Tmux, env: &str, process: &str) -> i64 {
+    let text = std::fs::read_to_string(
+        tmux.sandbox
+            .dir
+            .path()
+            .join(format!("state/coxia/envs/{env}.json")),
+    )
+    .unwrap();
+    let state: serde_json::Value = serde_json::from_str(&text).unwrap();
+    state["nodes"][process]["handle"]["pgid"].as_i64().unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs tmux"]
+async fn an_unlisted_process_keeps_its_window_next_to_a_proc_only_layout() {
+    let tmux = Tmux::new(&["e"]);
+    let dir = tmux.dir();
+    tmux.sandbox.write_config(&format!(
+        r#"env "e" {{
+  processes = {{ aa = {aa}, zz = {zz} }},
+  tmux = {{ windows = {{ {{ name = "zz", proc = "zz" }} }} }},
+}}"#,
+        aa = tmux_process(&dir, "aa"),
+        zz = tmux_process(&dir, "zz"),
+    ));
+
+    let out = tmux.coxia(&["up", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    assert_eq!(tmux.windows("coxia-e"), ["zz", "aa"]);
+}
+
+#[tokio::test]
+#[ignore = "needs tmux"]
+async fn up_again_keeps_live_windows_when_indexes_shift() {
+    let tmux = Tmux::new(&["e"]);
+    let dir = tmux.dir();
+    tmux.sandbox.write_config(&format!(
+        r#"env "e" {{
+  processes = {{ api = {api} }},
+  tmux = {{ windows = {{ {{ name = "shell", dir = "api" }}, {{ name = "api", proc = "api" }} }} }},
+}}"#,
+        api = tmux_process(&dir, "api"),
+    ));
+    assert!(tmux.coxia(&["up", "e"]).status.success());
+    let before = pane_pid(&tmux, "e", "api");
+    assert!(
+        tmux.tmux(&["set", "-g", "renumber-windows", "on"])
+            .status
+            .success()
+    );
+    assert!(
+        tmux.tmux(&["kill-window", "-t", "=coxia-e:shell"])
+            .status
+            .success()
+    );
+
+    let out = tmux.coxia(&["up", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    assert_eq!(pane_pid(&tmux, "e", "api"), before);
+    let mut names = tmux.windows("coxia-e");
+    names.sort();
+    assert_eq!(names, ["api", "shell"]);
+}
+
+#[tokio::test]
+#[ignore = "needs tmux"]
+async fn a_proc_window_makes_the_runner_tmux() {
+    let tmux = Tmux::new(&["e"]);
+    let dir = tmux.dir();
+    tmux.sandbox.write_config(&format!(
+        r#"env "e" {{
+  processes = {{ api = {{ path = "{dir}", run = "echo api; sleep 300", ready = {{ log = "api", timeout = 10 }} }} }},
+  tmux = {{ windows = {{ {{ name = "api", proc = "api" }} }} }},
+}}"#
+    ));
+
+    let out = tmux.coxia(&["up", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    assert_eq!(tmux.windows("coxia-e"), ["api"]);
+    let status = tmux.coxia(&["status", "e", "--json"]);
+    let doc: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(doc["envs"][0]["nodes"][0]["runner"], "tmux");
+}
+
+#[tokio::test]
+#[ignore = "needs tmux"]
+async fn variables_reach_the_process_intact() {
+    let tmux = Tmux::new(&["e"]);
+    tmux.sandbox.write_config(&format!(
+        r#"env "e" {{ processes = {{ p = {{
+  path = "{}", run = [[echo "[$V]"; sleep 300]], runner = "tmux",
+  vars = {{ V = [[it's a $HOME "x"]] }},
+  ready = {{ log = "x\"]", timeout = 10 }},
+}} }} }}"#,
+        tmux.dir()
+    ));
+
+    let out = tmux.coxia(&["up", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let log = std::fs::read_to_string(tmux.log_of("e", "p")).unwrap();
+    assert!(log.contains(r#"[it's a $HOME "x"]"#), "{log}");
 }

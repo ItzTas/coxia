@@ -25,6 +25,7 @@ struct Contributions {
     formats: Vec<(String, FormatImpl)>,
     hooks: Vec<HookImpl>,
     env_settings: Option<Schema>,
+    check: Option<Function>,
 }
 
 struct Loaded {
@@ -213,6 +214,7 @@ fn read_contributions(plugin: &str, fields: &mut Fields) -> Result<Contributions
     if let Some(settings) = fields.opt::<Table>("env_settings")? {
         contributions.env_settings = Some(Schema::from_lua(&Value::Table(settings))?);
     }
+    contributions.check = fields.opt::<Function>("check")?;
     Ok(contributions)
 }
 
@@ -384,7 +386,10 @@ fn register(loaded: Vec<Loaded>) -> Result<PluginRegistry, PluginError> {
         }
         registry.hooks.extend(contributions.hooks);
         if let Some(schema) = contributions.env_settings {
-            registry.env_settings.insert(name, schema);
+            registry.env_settings.insert(name.clone(), schema);
+        }
+        if let Some(check) = contributions.check {
+            registry.checks.insert(name, check);
         }
         registry.plugins.push(item.info);
     }

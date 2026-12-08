@@ -14,7 +14,7 @@ use super::types::{
     Vars,
 };
 use crate::paths::Paths;
-use crate::plugins::{CommandImpl, FormatImpl, HookImpl, PluginRegistry};
+use crate::plugins::{CommandImpl, FormatImpl, HookImpl, PluginError, PluginRegistry};
 use crate::schema::{Fields, Scalar, Schema, SchemaError};
 
 struct Ctx<'a> {
@@ -534,6 +534,70 @@ fn read_extras(
 
 use crate::select::build_glob;
 
+fn check_env_table(
+    lua: &mlua::Lua,
+    name: &str,
+    processes: &BTreeMap<String, ProcessDef>,
+) -> mlua::Result<Table> {
+    let listed = lua.create_table()?;
+    for process in processes.values() {
+        let entry = lua.create_table()?;
+        entry.set("path", process.path.display().to_string())?;
+        entry.set("runner", process.runner.clone())?;
+        listed.set(process.name.as_str(), entry)?;
+    }
+    let env = lua.create_table()?;
+    env.set("name", name)?;
+    env.set("processes", listed)?;
+    Ok(env)
+}
+
+fn apply_checks(
+    ctx: &Ctx,
+    env: &str,
+    file: &Path,
+    settings: &BTreeMap<String, Table>,
+    processes: &mut BTreeMap<String, ProcessDef>,
+) -> Result<(), ConfigError> {
+    for (plugin, table) in settings {
+        let Some(check) = ctx.registry.checks.get(plugin) else {
+            continue;
+        };
+        let invalid = |message: String| ConfigError::Invalid {
+            file: file.to_path_buf(),
+            message: format!("env `{env}`: {message}"),
+        };
+        let lua = table.weak_lua().upgrade();
+        let env_table =
+            check_env_table(&lua, env, processes).map_err(|e| invalid(e.to_string()))?;
+        let verdict: Option<Table> = check
+            .call((table.clone(), env_table))
+            .map_err(|source| PluginError::Call {
+                plugin: plugin.clone(),
+                function: "check".to_string(),
+                source,
+            })
+            .map_err(|err| invalid(err.to_string()))?;
+        let runners: Option<Table> = match verdict {
+            Some(verdict) => verdict.get("runners").map_err(|e| invalid(e.to_string()))?,
+            None => None,
+        };
+        let Some(runners) = runners else {
+            continue;
+        };
+        for pair in runners.pairs::<String, String>() {
+            let (process, runner) = pair.map_err(|e| invalid(e.to_string()))?;
+            check_runner(ctx, env, Some(&process), &runner)?;
+            if let Some(def) = processes.get_mut(&process)
+                && def.runner.is_none()
+            {
+                def.runner = Some(runner);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn build_env(ctx: &Ctx, raw: &RawDecl) -> Result<EnvDef, ConfigError> {
     let file = &raw.origin;
     let name = &raw.name;
@@ -588,6 +652,8 @@ fn build_env(ctx: &Ctx, raw: &RawDecl) -> Result<EnvDef, ConfigError> {
         None => LogsDef::default(),
     };
     let extras = read_extras(ctx, raw, &requires, &path)?;
+    let mut processes = processes;
+    apply_checks(ctx, name, file, &extras.plugin_settings, &mut processes)?;
     Ok(EnvDef {
         name: name.clone(),
         origin: file.clone(),

@@ -1,8 +1,17 @@
-local PANE_SCRIPT = 'while [ ! -e "$COXIA_GO" ]; do sleep 0.05; done; rm -f "$COXIA_GO"; eval "$COXIA_RUN"'
+local PANE_SCRIPT = table.concat({
+  "n=0",
+  'while [ ! -e "$COXIA_GO" ]; do',
+  "  n=$((n + 1))",
+  '  if [ "$n" -gt 600 ]; then echo "coxia: the start file never appeared, giving up" >&2; exit 1; fi',
+  "  sleep 0.05",
+  "done",
+  '. "$COXIA_GO"; rm -f "$COXIA_GO"; unset COXIA_GO n; eval "$COXIA_RUN"',
+}, "\n")
 local WINDOW_KINDS = { "proc", "cmd", "dir", "logs" }
 local ALLOWED_PAIRS = { ["cmd"] = true, ["dir"] = true, ["logs"] = true, ["proc"] = true, ["cmd,dir"] = true }
 local LOCK_TIMEOUT_SECS = 30
 local LOCK_INTERVAL_MS = 20
+local WINDOW_OPTION = "@coxia_window"
 
 local busy = false
 
@@ -57,17 +66,26 @@ local function base_index()
 end
 
 local function windows_of(session)
-  local out = run({ "list-windows", "-t", "=" .. session, "-F", "#{window_index}\t#{window_name}\t#{window_id}" })
+  local format = "#{window_index}\t#{window_name}\t#{window_id}\t#{" .. WINDOW_OPTION .. "}"
+  local out = run({ "list-windows", "-t", "=" .. session, "-F", format })
   local found = {}
-  for index, name, id in out:gmatch("(%d+)\t([^\t\n]*)\t(@%d+)") do
-    found[#found + 1] = { index = tonumber(index), name = name, id = id }
+  for index, name, id, key in out:gmatch("(%d+)\t([^\t\n]*)\t(@%d+)\t([^\t\n]*)") do
+    found[#found + 1] = { index = tonumber(index), name = name, id = id, key = key }
   end
   return found
 end
 
-local function next_index(session, floor)
-  local last = floor - 1
+local function find_window(session, key)
   for _, window in ipairs(windows_of(session)) do
+    if window.key == key then
+      return window
+    end
+  end
+end
+
+local function next_index(windows, floor)
+  local last = floor - 1
+  for _, window in ipairs(windows) do
     last = math.max(last, window.index)
   end
   return last + 1
@@ -78,20 +96,25 @@ local function create_in_new_session(session, spec, flags)
   for _, flag in ipairs(flags) do
     args[#args + 1] = flag
   end
-  local created = run(args)
-  local id, pid, actual = created:match("(@%d+) (%d+) (%d+)")
-  if spec.index and tonumber(actual) ~= spec.index then
-    run({ "move-window", "-s", id, "-t", "=" .. session .. ":" .. spec.index })
+  local id, pid, actual = run(args):match("(@%d+) (%d+) (%d+)")
+  local target = spec.index or spec.floor
+  if target and tonumber(actual) ~= target then
+    run({ "move-window", "-s", id, "-t", "=" .. session .. ":" .. target })
   end
   return id, tonumber(pid)
 end
 
 local function create_in_session(session, spec, flags)
-  local index = spec.index or next_index(session, spec.floor)
-  local args = { "new-window", "-t", "=" .. session .. ":" .. index, "-n", spec.name }
-  if spec.index then
-    args[#args + 1] = "-k"
+  local windows = windows_of(session)
+  local taken = {}
+  for _, window in ipairs(windows) do
+    taken[window.index] = true
   end
+  local index = spec.index
+  if not index or taken[index] then
+    index = next_index(windows, spec.floor or 0)
+  end
+  local args = { "new-window", "-t", "=" .. session .. ":" .. index, "-n", spec.name }
   for _, flag in ipairs(flags) do
     args[#args + 1] = flag
   end
@@ -105,23 +128,28 @@ local function create_window(session, spec)
     flags[#flags + 1] = "-c"
     flags[#flags + 1] = spec.cwd
   end
-  local names = {}
-  for key in pairs(spec.vars or {}) do
-    names[#names + 1] = key
-  end
-  table.sort(names)
-  for _, key in ipairs(names) do
+  for _, entry in ipairs(spec.environment or {}) do
     flags[#flags + 1] = "-e"
-    flags[#flags + 1] = key .. "=" .. spec.vars[key]
+    flags[#flags + 1] = entry
   end
   for _, word in ipairs(spec.command or {}) do
     flags[#flags + 1] = word
   end
   return exclusive(function()
-    if has_session(session) then
-      return { create_in_session(session, spec, flags) }
+    if spec.replace and has_session(session) then
+      local stale = find_window(session, spec.key)
+      if stale then
+        tmux({ "kill-window", "-t", stale.id })
+      end
     end
-    return { create_in_new_session(session, spec, flags) }
+    local id, pid
+    if has_session(session) then
+      id, pid = create_in_session(session, spec, flags)
+    else
+      id, pid = create_in_new_session(session, spec, flags)
+    end
+    run({ "set-option", "-w", "-t", id, WINDOW_OPTION, spec.key })
+    return { id, pid }
   end)
 end
 
@@ -158,20 +186,47 @@ local function expand_dir(value, env, ctx)
   return ctx.base_dir .. "/" .. value
 end
 
-local function validate(window, env)
-  local present = {}
-  for _, kind in ipairs(WINDOW_KINDS) do
-    if window[kind] ~= nil then
-      present[#present + 1] = kind
+local function check(settings, env)
+  local windows = settings.windows
+  if not windows then
+    return nil
+  end
+  local names, listed, runners = {}, {}, {}
+  for _, window in ipairs(windows) do
+    local present = {}
+    for _, kind in ipairs(WINDOW_KINDS) do
+      if window[kind] ~= nil then
+        present[#present + 1] = kind
+      end
+    end
+    table.sort(present)
+    if not ALLOWED_PAIRS[table.concat(present, ",")] then
+      error("window `" .. window.name .. "` needs exactly one of proc, cmd, dir or logs (dir may sit with cmd)", 0)
+    end
+    if names[window.name] then
+      error("window name `" .. window.name .. "` is used twice", 0)
+    end
+    names[window.name] = true
+    if window.proc then
+      local process = env.processes[window.proc]
+      if not process then
+        error("window `" .. window.name .. "` names the unknown process `" .. window.proc .. "`", 0)
+      end
+      if process.runner and process.runner ~= "tmux" then
+        error(
+          "window `" .. window.name .. "` shows process `" .. window.proc .. "`, whose runner is `"
+            .. process.runner .. "`; a proc window needs the tmux runner",
+          0
+        )
+      end
+      if listed[window.proc] then
+        error("process `" .. window.proc .. "` is in two windows", 0)
+      end
+      listed[window.proc] = true
+      runners[window.proc] = "tmux"
     end
   end
-  table.sort(present)
-  if not ALLOWED_PAIRS[table.concat(present, ",")] then
-    error("tmux: window `" .. window.name .. "` needs exactly one of proc, cmd, dir or logs (dir may sit with cmd)", 0)
-  end
-  if window.proc and not env.processes[window.proc] then
-    error("tmux: window `" .. window.name .. "` names the unknown process `" .. window.proc .. "`", 0)
-  end
+  return { runners = runners }
 end
 
 local function window_spec(window, env, ctx)
@@ -192,18 +247,17 @@ local function window_spec(window, env, ctx)
   return { cwd = expand_dir(window.dir, env, ctx) }
 end
 
-local function ensure_layout_window(session, position, base, window, env, ctx)
-  local index = base + position - 1
-  if has_session(session) then
-    for _, existing in ipairs(windows_of(session)) do
-      if existing.index == index and existing.name == window.name then
-        return
-      end
-    end
+local function ensure_layout_window(session, position, base, layout, env, ctx)
+  local window = layout[position]
+  local key = "w:" .. window.name
+  if has_session(session) and find_window(session, key) then
+    return
   end
   local spec = window_spec(window, env, ctx)
   spec.name = window.name
-  spec.index = index
+  spec.key = key
+  spec.index = base + position - 1
+  spec.floor = base + #layout
   create_window(session, spec)
 end
 
@@ -236,41 +290,71 @@ local function new_go_path(ctx)
   return trim(result.stdout)
 end
 
-local function create_go_file(path)
-  local result = coxia.exec({ "sh", "-c", 'umask 077; : > "$1"', "sh", path })
-  if result.code ~= 0 then
-    error("tmux: cannot create the start file: " .. trim(result.stderr), 0)
+local function go_content(proc)
+  local names = sorted_names(proc.vars)
+  local lines = {}
+  for _, name in ipairs(names) do
+    if not name:match("^[%a_][%w_]*$") then
+      error("tmux: process `" .. proc.name .. "`: variable `" .. name .. "` is not a shell identifier", 0)
+    end
+    lines[#lines + 1] = name .. "=" .. quote(proc.vars[name])
+    lines[#lines + 1] = "export " .. name
   end
+  lines[#lines + 1] = "COXIA_RUN=" .. quote(proc.run)
+  return table.concat(lines, "\n") .. "\n"
+end
+
+local function write_go_file(path, content)
+  local script = 'umask 077; cat > "$1.part" && mv "$1.part" "$1"'
+  local result = coxia.exec({ "sh", "-c", script, "sh", path }, { stdin = content })
+  if result.code ~= 0 then
+    error("tmux: cannot write the start file: " .. trim(result.stderr), 0)
+  end
+end
+
+local function release(proc, ctx, id, pid, go, content)
+  local identity = coxia.proc.identify(pid)
+  if not identity then
+    error("tmux: the window of `" .. proc.name .. "` closed at once", 0)
+  end
+  local pipe = quote(ctx.exe) .. " __logpipe " .. quote(proc.log)
+  local piped = tmux({ "pipe-pane", "-o", "-t", id, pipe })
+  if piped.code ~= 0 then
+    error("tmux: cannot copy the output of `" .. proc.name .. "`: " .. trim(piped.stderr), 0)
+  end
+  write_go_file(go, content)
+  return identity
 end
 
 local function start(proc, ctx)
   local session = session_of(proc.env)
+  local content = go_content(proc)
   local windows = ctx.settings and ctx.settings.windows
-  local position, window = layout_position(windows, proc.name)
   local spec = {
-    name = window and window.name or proc.name,
-    index = position and base_index() + position - 1,
-    floor = base_index() + #(windows or {}),
+    name = proc.name,
+    key = "p:" .. proc.name,
+    replace = true,
     cwd = proc.cwd,
-    vars = {},
+    environment = { "COXIA_GO=" .. new_go_path(ctx) },
     command = { "sh", "-c", PANE_SCRIPT },
   }
-  for key, value in pairs(proc.vars) do
-    spec.vars[key] = value
+  local go = spec.environment[1]:sub(#"COXIA_GO=" + 1)
+  if windows then
+    local base = base_index()
+    local position, window = layout_position(windows, proc.name)
+    spec.floor = base + #windows
+    if position then
+      spec.index = base + position - 1
+      spec.name = window.name
+    end
   end
-  local go = new_go_path(ctx)
-  spec.vars.COXIA_GO = go
-  spec.vars.COXIA_RUN = proc.run
   local created = create_window(session, spec)
   local id, pid = created[1], created[2]
-  local identity = coxia.proc.identify(pid)
-  local pipe = quote(ctx.exe) .. " __logpipe " .. quote(proc.log)
-  local piped = tmux({ "pipe-pane", "-o", "-t", id, pipe })
-  if not identity or piped.code ~= 0 then
+  local ok, identity = pcall(release, proc, ctx, id, pid, go, content)
+  if not ok then
     tmux({ "kill-window", "-t", id })
-    error("tmux: the window of `" .. proc.name .. "` did not start: " .. trim(piped.stderr), 0)
+    error(identity, 0)
   end
-  create_go_file(go)
   return { session = session, window = id, pgid = pid, start_ticks = identity.start_ticks }
 end
 
@@ -286,27 +370,40 @@ local function stop(handle, grace_secs, ctx)
   end
 end
 
+local function uses_tmux(env)
+  if env.settings.tmux then
+    return true
+  end
+  for _, process in pairs(env.processes) do
+    if process.runner == "tmux" then
+      return true
+    end
+  end
+  return false
+end
+
 local function before_up(env, ctx)
   local settings = env.settings.tmux
   local layout = settings and settings.windows
   if not layout then
     return
   end
-  for _, window in ipairs(layout) do
-    validate(window, env)
-  end
   local session = session_of(env.name)
   local base = base_index()
   for position, window in ipairs(layout) do
     if not window.proc then
-      ensure_layout_window(session, position, base, window, env, ctx)
+      ensure_layout_window(session, position, base, layout, env, ctx)
     end
   end
 end
 
 local function after_down(env, ctx)
+  if not uses_tmux(env) then
+    return
+  end
   local session = session_of(env.name)
-  if has_session(session) then
+  local ok, exists = pcall(has_session, session)
+  if ok and exists then
     run({ "kill-session", "-t", "=" .. session })
   end
 end
@@ -350,6 +447,7 @@ return coxia.plugin {
       logs = coxia.schema.opt(coxia.schema.list("string")),
     })),
   },
+  check = check,
   runners = { tmux = { start = start, stop = stop, alive = alive } },
   commands = {
     ["tmux attach"] = {
