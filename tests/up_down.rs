@@ -718,7 +718,7 @@ fn down_of_a_path_like_name_creates_nothing() {
 }
 
 #[tokio::test]
-async fn interrupt_pending_before_the_first_wave_starts_nothing() {
+async fn interrupt_while_waiting_for_a_lock_ends_up_at_once() {
     let sandbox = Sandbox::new();
     let _cleanup = Cleanup(&sandbox);
     single(&sandbox);
@@ -726,6 +726,36 @@ async fn interrupt_pending_before_the_first_wave_starts_nothing() {
     std::fs::create_dir_all(&locks).unwrap();
     let file = std::fs::File::create(locks.join("e.lock")).unwrap();
     rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let errors = sandbox.dir.path().join("up.err");
+    let child = sandbox
+        .coxia_command(sandbox.dir.path(), &["up", "e"])
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&errors).unwrap())
+        .spawn()
+        .unwrap();
+    let mut child = Spawned(Some(child));
+    until("up to wait for the env lock", || {
+        std::fs::read_to_string(&errors)
+            .is_ok_and(|text| text.contains("waiting for another coxia"))
+    })
+    .await;
+    child.interrupt();
+    assert!(child.exits_within(2).await, "Ctrl-C was ignored");
+    assert!(!child.finish().status.success());
+    drop(file);
+    assert!(handles(&sandbox).is_empty());
+    assert!(!state_dir(&sandbox).join("logs").exists());
+}
+
+#[tokio::test]
+async fn interrupt_pending_before_the_first_wave_starts_nothing() {
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    sandbox.write_config(&format!(
+        r#"env "e" {{ processes = {{ p = {{ {} }} }} }}
+hook "before_up" (function() coxia.exec({{ "sleep", "2" }}) end)"#,
+        sleeper(&sandbox, "")
+    ));
     let child = spawn_up(&sandbox);
     let status = format!("/proc/{}/status", child.pid());
     until("coxia to catch SIGINT", || {
@@ -739,7 +769,6 @@ async fn interrupt_pending_before_the_first_wave_starts_nothing() {
     })
     .await;
     child.interrupt();
-    drop(file);
     let out = child.finish();
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("interrupted"), "{}", stderr(&out));

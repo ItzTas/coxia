@@ -161,7 +161,6 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
     set_phase(&app.lua, Phase::Running);
     let graph = Graph::build(app, env)?;
     let store = StateStore::open(&app.paths)?;
-    let mut interrupt = signal(SignalKind::interrupt()).map_err(UpError::Signal)?;
     let mut names = graph.envs();
     names.sort();
     let _locks = names
@@ -172,6 +171,7 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
         true => Some(store.lock_shared()?),
         false => None,
     };
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(UpError::Signal)?;
     let brought = brought_up(app, &store, &graph, env).await?;
     for name in &brought {
         run_hooks(app, &store, HookEvent::BeforeUp, name).await?;
