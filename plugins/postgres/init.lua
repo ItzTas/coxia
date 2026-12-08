@@ -68,26 +68,12 @@ local function check_user(user)
 end
 
 local function role_password(svc, c, ctx)
-  local user = user_of(c)
-  if not c.password then
-    return stored_password(ctx, "role:" .. svc.project .. ":" .. user, nil)
+  local key = "role:" .. svc.project .. ":" .. user_of(c)
+  if c.password then
+    ctx.store:set(key, c.password)
+    return c.password
   end
-  local key = "declared:" .. svc.project .. ":" .. user
-  local hash = coxia.hash.sha256(c.password)
-  local earlier = ctx.store:get(key)
-  if earlier and earlier.env ~= ctx.env and earlier.hash ~= hash then
-    error(
-      "postgres: envs `"
-        .. earlier.env
-        .. "` and `"
-        .. ctx.env
-        .. "` declare different passwords for the role `"
-        .. user
-        .. "`"
-    )
-  end
-  ctx.store:set(key, { env = ctx.env, hash = hash })
-  return c.password
+  return stored_password(ctx, key, nil)
 end
 
 local function seed_key(svc, c, file)

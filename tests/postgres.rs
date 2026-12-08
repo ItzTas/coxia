@@ -266,6 +266,12 @@ fn apply_creates_db_and_user_idempotently() {
         stack.port
     );
     assert!(stack.log("a", "show").contains(&expected));
+    let file = std::fs::read_to_string(stack.compose_file("a")).unwrap();
+    let project: serde_json::Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(
+        project["services"]["pg"]["ports"],
+        serde_json::json!([format!("127.0.0.1:{}:5432", stack.port)])
+    );
 }
 
 #[test]
@@ -450,25 +456,34 @@ fn shared_user_keeps_one_password_for_every_database() {
 
 #[test]
 #[ignore]
-fn different_declared_passwords_for_one_role_conflict() {
+fn an_env_declaring_no_password_follows_the_declared_one() {
     let stack = Stack::new(&["shared", "a", "b"]);
     let a = stack.env_block(
         "a",
         r#"database = "da", user = "app", password = "Aaaa1111""#,
-        &[("jdbc", "jdbc_url")],
+        &[("pw", "password")],
     );
+    let b = stack.env_block(
+        "b",
+        r#"database = "db", user = "app""#,
+        &[("pw", "password")],
+    );
+    stack.config(&format!("{a}\n{b}"));
+    stack.up("a");
+    stack.up("b");
+    assert_eq!(stack.logged("b", "pw"), "Aaaa1111");
+    assert!(stack.logs_in("shared", "app", "da", "Aaaa1111"));
+    assert!(stack.logs_in("shared", "app", "db", "Aaaa1111"));
+
     let b = stack.env_block(
         "b",
         r#"database = "db", user = "app", password = "Bbbb2222""#,
         &[("jdbc", "jdbc_url")],
     );
-    stack.config(&format!("{a}\n{b}"));
-    stack.up("a");
-    let out = stack.coxia(&["up", "b"]);
-    assert_eq!(out.status.code(), Some(1));
-    let text = stderr(&out);
-    assert!(text.contains("`a`") && text.contains("`b`"), "{text}");
-    assert!(!text.contains("Aaaa1111") && !text.contains("Bbbb2222"));
+    stack.config(&b);
+    stack.up("b");
+    assert!(stack.logs_in("shared", "app", "db", "Bbbb2222"));
+    assert!(!stack.logs_in("shared", "app", "db", "Aaaa1111"));
 }
 
 #[test]
