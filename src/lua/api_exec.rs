@@ -35,16 +35,15 @@ async fn exec(argv: Vec<String>, opts: ExecOpts) -> mlua::Result<(i32, String, S
         .spawn()
         .map_err(|e| mlua::Error::external(format!("coxia.exec: {program}: {e}")))?;
     let mut stdin = child.stdin.take();
-    if let (Some(pipe), Some(input)) = (stdin.as_mut(), opts.stdin.as_deref()) {
-        pipe.write_all(input.as_bytes())
-            .await
-            .map_err(mlua::Error::external)?;
-    }
-    drop(stdin);
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(mlua::Error::external)?;
+    let input = opts.stdin.unwrap_or_default();
+    let feed = async move {
+        if let Some(pipe) = stdin.as_mut() {
+            let _ = pipe.write_all(input.as_bytes()).await;
+        }
+        drop(stdin);
+    };
+    let (_, output) = tokio::join!(feed, child.wait_with_output());
+    let output = output.map_err(mlua::Error::external)?;
     Ok((
         output.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -73,6 +72,19 @@ pub fn install(lua: &Lua) -> mlua::Result<mlua::Function> {
 #[cfg(test)]
 mod tests {
     use crate::lua::test_support::running_runtime;
+
+    #[tokio::test]
+    async fn exec_with_large_stdin_does_not_deadlock() {
+        let (lua, _dir) = running_runtime();
+        let input = "x".repeat(200_000);
+        lua.globals().set("input", input.clone()).unwrap();
+        let stdout: String = lua
+            .load(r#"return coxia.exec({ "cat" }, { stdin = input }).stdout"#)
+            .eval_async()
+            .await
+            .unwrap();
+        assert_eq!(stdout, input);
+    }
 
     #[tokio::test]
     async fn exec_captures_code_stdout_stderr_and_stdin() {

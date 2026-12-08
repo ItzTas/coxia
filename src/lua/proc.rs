@@ -4,7 +4,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
+use rustix::process::{Pid, Signal, kill_process_group};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
@@ -95,17 +95,17 @@ pub async fn spawn(spec: &SpawnSpec, exe: &Path) -> Result<ProcHandle, ProcError
 }
 
 pub fn alive(handle: &ProcHandle) -> bool {
-    let Some(pgid) = Pid::from_raw(handle.pgid) else {
-        return false;
-    };
-    if test_kill_process_group(pgid).is_err() {
+    if handle.pgid <= 1 {
         return false;
     }
-    let same_process = read_stat(handle.pgid).is_some_and(|s| s.start_ticks == handle.start_ticks);
-    same_process && group_has_live_member(handle.pgid)
+    let leader_matches = read_stat(handle.pgid).is_none_or(|s| s.start_ticks == handle.start_ticks);
+    leader_matches && group_has_live_member(handle.pgid)
 }
 
 fn signal_group(handle: &ProcHandle, signal: Signal) -> Result<(), ProcError> {
+    if handle.pgid <= 1 {
+        return Ok(());
+    }
     let Some(pgid) = Pid::from_raw(handle.pgid) else {
         return Ok(());
     };
@@ -129,6 +129,9 @@ pub async fn stop(handle: &ProcHandle, grace: Duration) -> Result<(), ProcError>
             return Ok(());
         }
         tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    if !alive(handle) {
+        return Ok(());
     }
     signal_group(handle, Signal::KILL)
 }

@@ -37,14 +37,27 @@ async fn wait_for_lines(log: &Path, count: usize) -> Vec<String> {
 
 fn live_group_members(pgid: i32) -> Vec<String> {
     let out = Command::new("ps")
-        .args(["-o", "stat=", "-g", &pgid.to_string()])
+        .args(["-e", "-o", "pgid=,stat="])
         .output()
         .unwrap();
     String::from_utf8_lossy(&out.stdout)
         .lines()
-        .map(|line| line.trim().to_string())
-        .filter(|stat| !stat.is_empty() && !stat.starts_with('Z'))
+        .filter_map(|line| {
+            let (group, stat) = line.trim().split_once(char::is_whitespace)?;
+            let live = group.parse::<i32>().ok() == Some(pgid) && !stat.trim().starts_with('Z');
+            live.then(|| stat.trim().to_string())
+        })
         .collect()
+}
+
+async fn wait_for_members(pgid: i32, count: usize) {
+    for _ in 0..100 {
+        if live_group_members(pgid).len() >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("group never reached {count} members");
 }
 
 #[test]
@@ -58,6 +71,7 @@ fn stop_kills_the_whole_group() {
         )
         .await
         .unwrap();
+        wait_for_members(handle.pgid, 3).await;
         assert!(alive(&handle));
         stop(&handle, Duration::from_secs(2)).await.unwrap();
         assert!(live_group_members(handle.pgid).is_empty());
@@ -122,5 +136,56 @@ fn alive_is_false_for_a_reused_pid() {
         };
         assert!(!alive(&reused));
         stop(&handle, Duration::from_secs(2)).await.unwrap();
+    });
+}
+
+#[test]
+fn stop_kills_a_group_that_ignores_term() {
+    let dir = tempfile::tempdir().unwrap();
+    runtime().block_on(async {
+        let log = dir.path().join("out.log");
+        let handle = spawn(
+            &spec("trap '' TERM; sleep 300", dir.path(), log),
+            Path::new(EXE),
+        )
+        .await
+        .unwrap();
+        wait_for_members(handle.pgid, 3).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop(&handle, Duration::from_millis(500)).await.unwrap();
+        assert!(live_group_members(handle.pgid).is_empty());
+        assert!(!alive(&handle));
+    });
+}
+
+#[test]
+fn stop_kills_a_group_whose_leader_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    runtime().block_on(async {
+        let log = dir.path().join("out.log");
+        let handle = spawn(&spec("sleep 300 &", dir.path(), log), Path::new(EXE))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(alive(&handle));
+        stop(&handle, Duration::from_millis(500)).await.unwrap();
+        assert!(live_group_members(handle.pgid).is_empty());
+    });
+}
+
+#[test]
+fn logs_written_after_term_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    runtime().block_on(async {
+        let log = dir.path().join("out.log");
+        let run =
+            "trap 'sleep 0.5; echo shutting-down; exit 0' TERM; echo started; sleep 300 & wait";
+        let handle = spawn(&spec(run, dir.path(), log.clone()), Path::new(EXE))
+            .await
+            .unwrap();
+        wait_for_lines(&log, 1).await;
+        stop(&handle, Duration::from_secs(3)).await.unwrap();
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("shutting-down"), "log was {text}");
     });
 }
