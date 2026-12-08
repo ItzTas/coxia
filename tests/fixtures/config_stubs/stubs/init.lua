@@ -19,7 +19,7 @@ return coxia.plugin {
       fragment = noop,
       ready = noop,
     },
-    postgres = {
+    pgstub = {
       options = { port = "integer" },
       contribution = { database = "string" },
       fragment = noop,

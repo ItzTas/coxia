@@ -20,7 +20,7 @@ return coxia.plugin {
       fragment = noop,
       ready = noop,
     },
-    postgres = {
+    pgstub = {
       options = { port = "integer" },
       contribution = { database = "string" },
       owns = function(c) return c.database end,
@@ -33,7 +33,7 @@ return coxia.plugin {
 
 const SERVICES: &str = r#"
 service "keycloak" { kind = "keycloak", port = 8080 }
-service "postgres" { kind = "postgres", port = 5432 }
+service "postgres" { kind = "pgstub", port = 5432 }
 "#;
 
 async fn app_for(config: &str) -> (tempfile::TempDir, App) {

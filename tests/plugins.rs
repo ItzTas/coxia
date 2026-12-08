@@ -199,7 +199,7 @@ fn kind_with_schema_options_and_contribution_is_listed() {
         r#"return coxia.plugin {
   name = "pg",
   api = 1,
-  kinds = { postgres = {
+  kinds = { pgkind = {
     options = { port = "integer?" },
     contribution = { database = "string?", seed = coxia.schema.opt({ file = "string" }) },
     owns = function() end,
@@ -215,7 +215,7 @@ fn kind_with_schema_options_and_contribution_is_listed() {
     assert!(
         stdout(&out)
             .lines()
-            .any(|l| l.starts_with("pg  ") && l.contains("kinds: postgres"))
+            .any(|l| l.starts_with("pg  ") && l.contains("kinds: pgkind"))
     );
 }
 
@@ -228,7 +228,7 @@ fn kind_with_bad_options_schema_names_the_plugin() {
         r#"return coxia.plugin {
   name = "pg",
   api = 1,
-  kinds = { postgres = {
+  kinds = { pgkind = {
     options = { port = "integr?" },
     fragment = function() end,
     ready = function() end,
@@ -239,7 +239,7 @@ fn kind_with_bad_options_schema_names_the_plugin() {
     assert_eq!(out.status.code(), Some(2));
     let message = stderr(&out);
     assert!(message.contains("pg"));
-    assert!(message.contains("kinds.postgres.options"));
+    assert!(message.contains("kinds.pgkind.options"));
     assert!(message.contains("integr?"));
 }
 

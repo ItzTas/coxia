@@ -817,7 +817,7 @@ mod tests {
 
     const SERVICES: &str = r#"
         service "keycloak" { kind = "keycloak", shared = true, port = 8080 }
-        service "postgres" { kind = "postgres", port = 5432 }
+        service "postgres" { kind = "pgstub", port = 5432 }
         service "plain" { kind = "plain" }
     "#;
 
@@ -1023,7 +1023,7 @@ mod tests {
 
     #[tokio::test]
     async fn service_options_are_checked_against_the_kind() {
-        let text = failure(r#"service "s" { kind = "postgres", colour = "red" }"#).await;
+        let text = failure(r#"service "s" { kind = "pgstub", colour = "red" }"#).await;
         assert!(text.contains("unknown key `colour`"), "{text}");
     }
 

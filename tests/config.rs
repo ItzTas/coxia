@@ -9,7 +9,7 @@ const SPEC_EXAMPLE: &str = r#"
 local dv = "~/Workspace/github.com/ItzTas/digitalventura"
 
 service "keycloak" { kind = "keycloak", shared = true, port = 8080 }
-service "postgres" { kind = "postgres", shared = true, port = 5432 }
+service "postgres" { kind = "pgstub", shared = true, port = 5432 }
 
 env "gestao-dv" {
   applies  = { dv .. "/gestao-dv-*" },

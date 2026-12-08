@@ -31,6 +31,13 @@ pub fn plugin_context(
         .unwrap_or_default();
     let table = lua.create_table().map_err(lua_error(plugin))?;
     table.set("exe", exe).map_err(lua_error(plugin))?;
+    let config_dir = lua
+        .app_data_ref::<LuaCtx>()
+        .map(|ctx| ctx.config_dir.display().to_string())
+        .unwrap_or_default();
+    table
+        .set("config_dir", config_dir)
+        .map_err(lua_error(plugin))?;
     if let Some(env) = env {
         table.set("env", env).map_err(lua_error(plugin))?;
     }
