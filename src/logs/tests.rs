@@ -318,7 +318,7 @@ fn containers_come_from_the_compose_file_and_from_state() {
         [container("pg", "coxia-e")]
     );
     let mut state = crate::state::EnvState::new("e");
-    let handle = serde_json::json!({ "project": "coxia-shared", "service": "kc", "shared": true });
+    let handle = serde_json::json!({ "project": "coxia-shared", "service": "kc", "shared": true, "keep": false });
     state
         .nodes
         .insert("service:kc".into(), service_node(handle));

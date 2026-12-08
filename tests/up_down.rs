@@ -355,6 +355,102 @@ fn down_uses_state_after_config_change() {
     assert!(!alive(&started));
 }
 
+fn after_down_probe(sandbox: &Sandbox) -> PathBuf {
+    let trace = sandbox.dir.path().join("trace.txt");
+    write_plugin(
+        sandbox,
+        &format!(
+            r#"return coxia.plugin {{
+  name = "probe",
+  api = 1,
+  env_settings = {{ mark = "string" }},
+  hooks = {{ after_down = function(env, ctx)
+    local line = env.name .. "|" .. env.processes.p.path .. "|" .. env.processes.p.runner .. "|" .. env.settings.probe.mark
+    coxia.exec({{ "sh", "-c", "printf '%s\n' \"$1\" >> '{}'", "sh", line }})
+  end }},
+}}"#,
+            trace.display()
+        ),
+    );
+    trace
+}
+
+#[test]
+fn down_with_a_broken_config_stops_the_env_and_runs_its_hooks() {
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    let trace = after_down_probe(&sandbox);
+    sandbox.write_config(&format!(
+        r#"env "e" {{ probe = {{ mark = "m" }}, processes = {{ p = {{ {} }} }} }}"#,
+        sleeper(&sandbox, "")
+    ));
+    assert!(sandbox.coxia(&["up", "e"]).status.success());
+    let started = node_handle(&sandbox, "e", "p");
+    sandbox.write_config(r#"env "e" { processes = "#);
+
+    let out = sandbox.coxia(&["down", "e"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("init.lua"), "{}", stderr(&out));
+    assert!(!alive(&started));
+    let expected = format!("e|{}|background|m\n", dir(&sandbox));
+    assert_eq!(std::fs::read_to_string(&trace).unwrap(), expected);
+}
+
+#[test]
+fn down_inside_a_repo_whose_file_lost_its_trust_stops_the_env() {
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    sandbox.write_config("");
+    let repo = sandbox.dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let file = repo.join(".coxia.lua");
+    let process = sleeper(&sandbox, "");
+    std::fs::write(
+        &file,
+        format!(r#"env "r" {{ processes = {{ p = {{ {process} }}, q = {{ {process} }} }} }}"#),
+    )
+    .unwrap();
+    let allowed = sandbox.coxia(&["allow", file.to_str().unwrap()]);
+    assert!(allowed.status.success(), "{}", stderr(&allowed));
+    let out = sandbox.coxia_in(&repo, &["up", "r"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let started = [
+        node_handle(&sandbox, "r", "p"),
+        node_handle(&sandbox, "r", "q"),
+    ];
+    std::fs::write(
+        &file,
+        format!(r#"env "r" {{ processes = {{ p = {{ {process} }} }} }}"#),
+    )
+    .unwrap();
+
+    let out = sandbox.coxia_in(&repo, &["down", "r"]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(started.iter().all(|handle| !alive(handle)));
+}
+
+#[test]
+fn down_without_a_name_or_a_loadable_config_lists_the_envs_with_state() {
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    let process = sleeper(&sandbox, "");
+    sandbox.write_config(&format!(
+        r#"env "shop" {{ processes = {{ p = {{ {process} }} }} }}
+env "blog" {{ processes = {{ p = {{ {process} }} }} }}"#
+    ));
+    assert!(sandbox.coxia(&["up", "shop"]).status.success());
+    assert!(sandbox.coxia(&["up", "blog"]).status.success());
+    sandbox.write_config(r#"env "shop" { processes = "#);
+
+    let out = sandbox.coxia(&["down"]);
+
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("blog, shop"), "{}", stderr(&out));
+    assert!(handles(&sandbox).iter().all(alive));
+}
+
 #[test]
 fn stale_state_is_restarted() {
     let sandbox = Sandbox::new();
@@ -364,6 +460,7 @@ fn stale_state_is_restarted() {
     std::fs::create_dir_all(&envs).unwrap();
     let stale = serde_json::json!({
         "version": 1, "name": "e",
+        "snapshot": { "processes": {}, "settings": {} },
         "nodes": { "p": {
             "id": "process:p@e", "status": "ready", "runner": "background",
             "handle": { "pgid": 2147483000, "start_ticks": 1 }, "url": null, "log": null,
@@ -865,7 +962,8 @@ fn a_node_after_a_failed_one_is_never_started() {
     assert_eq!(out.status.code(), Some(1));
     assert!(!state_dir(&sandbox).join("logs/e/b.log").exists());
     let text = std::fs::read_to_string(state_dir(&sandbox).join("envs/e.json")).unwrap();
-    assert!(!text.contains("\"b\""), "{text}");
+    let state: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(state["nodes"].get("b").is_none(), "{text}");
 }
 
 #[test]

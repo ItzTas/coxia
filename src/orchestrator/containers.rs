@@ -90,6 +90,7 @@ mod tests {
             project: format!("coxia-{service}"),
             service: service.to_string(),
             shared,
+            keep: false,
         }
     }
 

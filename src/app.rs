@@ -141,6 +141,20 @@ impl App {
             cwd,
         })
     }
+
+    pub async fn without_config(paths: Paths, cwd: PathBuf) -> Result<App, Error> {
+        let lua = new_runtime(&paths).map_err(|err| Error::Usage(err.to_string()))?;
+        let registry = load_plugins(&lua, &paths).await?;
+        let config = build_config(Declarations::new(), &registry, &paths)?;
+        Ok(App {
+            paths,
+            lua,
+            registry,
+            config,
+            skipped: Vec::new(),
+            cwd,
+        })
+    }
 }
 
 fn reject_builtin_commands(registry: &PluginRegistry, config: &Config) -> Result<(), Error> {

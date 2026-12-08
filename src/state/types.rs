@@ -40,9 +40,22 @@ pub struct NodeState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcessSnapshot {
+    pub path: PathBuf,
+    pub runner: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EnvSnapshot {
+    pub processes: BTreeMap<String, ProcessSnapshot>,
+    pub settings: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EnvState {
     pub version: u32,
     pub name: String,
+    pub snapshot: EnvSnapshot,
     pub nodes: BTreeMap<String, NodeState>,
     pub held_by: Vec<String>,
     pub holds: Vec<String>,
@@ -54,6 +67,7 @@ impl EnvState {
         EnvState {
             version: STATE_VERSION,
             name: name.to_string(),
+            snapshot: EnvSnapshot::default(),
             nodes: BTreeMap::new(),
             held_by: Vec::new(),
             holds: Vec::new(),

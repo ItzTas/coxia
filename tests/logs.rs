@@ -188,6 +188,7 @@ fn logs_stay_readable_for_an_env_that_only_exists_in_state() {
     let log = logs_dir(&sandbox).join("old.log");
     let document = serde_json::json!({
         "version": 1, "name": "e",
+        "snapshot": { "processes": {}, "settings": {} },
         "nodes": { "process:old@e": {
             "id": "process:old@e", "status": "stopped", "runner": "background",
             "handle": null, "url": null, "log": log,

@@ -25,6 +25,7 @@ fn write_state(sandbox: &Sandbox, env: &str, status: &str) {
     let document = serde_json::json!({
         "version": 1,
         "name": env,
+        "snapshot": { "processes": {}, "settings": {} },
         "nodes": { "api": {
             "id": "api", "status": status, "runner": "background",
             "handle": { "pid": 1 }, "url": null, "log": null,

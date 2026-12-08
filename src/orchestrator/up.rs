@@ -12,9 +12,10 @@ use tokio::sync::watch;
 use crate::app::App;
 use crate::graph::{Graph, NodeId};
 use crate::lua::{Phase, set_phase};
-use crate::state::{EnvState, StateStore};
+use crate::plugins::PluginError;
+use crate::state::{EnvSnapshot, EnvState, StateStore};
 
-use super::hooks::{HookEvent, run_after_hooks, run_hooks};
+use super::hooks::{HookEvent, env_snapshot, run_after_hooks, run_hooks};
 use super::nodes::Run;
 use super::runner::Runners;
 use super::types::{Failure, NodeReport, UpError, UpReport};
@@ -67,16 +68,29 @@ fn required_envs(app: &App, graph: &Graph, env: &str) -> Vec<String> {
         .collect()
 }
 
+fn snapshots(app: &App, graph: &Graph) -> Result<BTreeMap<String, EnvSnapshot>, PluginError> {
+    graph
+        .envs()
+        .into_iter()
+        .map(|name| {
+            let snapshot = env_snapshot(app, &app.config.envs[&name])?;
+            Ok((name, snapshot))
+        })
+        .collect()
+}
+
 async fn prepare(
     app: &App,
     store: &StateStore,
     graph: &Graph,
     root: &str,
+    snapshots: &BTreeMap<String, EnvSnapshot>,
 ) -> Result<BTreeMap<String, EnvState>, UpError> {
     let members: BTreeSet<String> = graph.envs().into_iter().collect();
     let mut states = BTreeMap::new();
     for name in &members {
-        let state = store.read_env(name)?.unwrap_or_else(|| EnvState::new(name));
+        let mut state = store.read_env(name)?.unwrap_or_else(|| EnvState::new(name));
+        state.snapshot = snapshots[name].clone();
         states.insert(name.clone(), state);
     }
     let runners = Runners::new(app, store);
@@ -160,6 +174,7 @@ fn first_order(states: &BTreeMap<String, EnvState>) -> u64 {
 pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
     set_phase(&app.lua, Phase::Running);
     let graph = Graph::build(app, env)?;
+    let snapshots = snapshots(app, &graph)?;
     let store = StateStore::open(&app.paths)?;
     let mut names = graph.envs();
     names.sort();
@@ -174,9 +189,9 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
     let mut interrupt = signal(SignalKind::interrupt()).map_err(UpError::Signal)?;
     let brought = brought_up(app, &store, &graph, env).await?;
     for name in &brought {
-        run_hooks(app, &store, HookEvent::BeforeUp, name).await?;
+        run_hooks(app, &store, HookEvent::BeforeUp, (name, &snapshots[name])).await?;
     }
-    let states = prepare(app, &store, &graph, env).await?;
+    let states = prepare(app, &store, &graph, env, &snapshots).await?;
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let run = Run {
         app,
@@ -276,6 +291,13 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
             },
             log_tail: Vec::new(),
         })?;
+    let brought: Vec<(String, EnvSnapshot)> = brought
+        .into_iter()
+        .map(|name| {
+            let snapshot = snapshots[&name].clone();
+            (name, snapshot)
+        })
+        .collect();
     let hook_failures = run_after_hooks(app, &store, HookEvent::AfterUp, &brought).await;
     let nodes = order.iter().filter_map(|id| reports.remove(id)).collect();
     Ok(UpReport {

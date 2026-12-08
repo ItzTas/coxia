@@ -289,6 +289,7 @@ impl Run<'_> {
             project: project_name(def, owner),
             service: def.name.clone(),
             shared: false,
+            keep: def.keep,
         };
         let running = self.container_state(&container).await?;
         if running.is_some_and(|state| state.running()) {
@@ -371,6 +372,7 @@ impl Run<'_> {
             project: project_name(def, env),
             service: def.name.clone(),
             shared: def.shared,
+            keep: def.keep,
         };
         let fragment = escape_dollars(fragment);
         let state_dir = &self.app.paths.state_dir;

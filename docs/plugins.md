@@ -49,7 +49,7 @@ return coxia.plugin {
 | `env_settings` | A schema (see below) for a key that envs can set under the plugin's name. |
 | `check` | `function(settings, env)`, see below. |
 
-A command's `run(args, ctx)` receives the words after the command name and a context table. A format's `render(envs)` receives a list of `{ name, groups, running, here, live }` and returns a string. A hook receives `(env, ctx)` where `env` is `{ name, processes = { <name> = { path, runner } }, settings = { <plugin> = table } }`. Hooks run for every env that `up` brings up and every env that `down` stops. See the README for ordering and failure rules.
+A command's `run(args, ctx)` receives the words after the command name and a context table. A format's `render(envs)` receives a list of `{ name, groups, running, here, live }` and returns a string. A hook receives `(env, ctx)` where `env` is `{ name, processes = { <name> = { path, runner } }, settings = { <plugin> = table } }`. Hooks run for every env that `up` brings up and every env that `down` stops. For `after_down`, `env` is the table `up` recorded, so the hook still runs when the config changed or does not load. See the README for ordering and failure rules.
 
 ### The context table
 

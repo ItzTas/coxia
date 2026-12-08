@@ -41,6 +41,7 @@ pub struct ContainerRef {
     pub project: String,
     pub service: String,
     pub shared: bool,
+    pub keep: bool,
 }
 
 impl ContainerRef {

@@ -170,7 +170,7 @@ hook "after_up" (function(env, ctx) end)
 
 Events are `before_up`, `after_up` and `after_down`. `env` is `{ name, processes = { <name> = { path, runner } }, settings = { <plugin> = table } }`.
 
-Hooks run for every env that `up` brings up, required envs included, and for every env that `down` stops. Plugin hooks run first, in plugin load order, then config hooks in file order. A `before_up` failure aborts before any node starts (exit 1). A failure in `after_up` or `after_down` is printed to stderr, the remaining hooks still run, the report is still printed, and the exit code is 1.
+Hooks run for every env that `up` brings up, required envs included, and for every env that `down` stops. `after_down` gets the `env` table that `up` recorded. When the config does not load, only plugin hooks run. Plugin hooks run first, in plugin load order, then config hooks in file order. A `before_up` failure aborts before any node starts (exit 1). A failure in `after_up` or `after_down` is printed to stderr, the remaining hooks still run, the report is still printed, and the exit code is 1.
 
 ## Trust
 
@@ -182,7 +182,7 @@ coxia allow path/to/.coxia.lua
 coxia deny
 ```
 
-Read-only commands (`list`, `status`, `logs`, `exclude`, plugin commands) skip an untrusted file and print a warning with the command to run. `up` and `down` refuse and exit with code 2.
+Read-only commands (`list`, `status`, `logs`, `exclude`, plugin commands) and `down` skip an untrusted file and print a warning with the command to run. `up` refuses and exits with code 2.
 
 ## Commands
 
@@ -193,7 +193,7 @@ Commands that take an `ENV` pick the env this way when you omit it: the envs who
 | Command | What it does |
 | --- | --- |
 | `coxia up [ENV] [--json]` | Starts the env and everything it requires, in dependency order, and waits for readiness. It prints one line per process or service, then plugin summary lines and a `logs:` hint. Ctrl-C stops the start-up and leaves what already started running. If `up` is still waiting for another coxia to release a lock, Ctrl-C ends it right away and nothing starts. |
-| `coxia down [ENV] [--force] [--json]` | Stops the env's processes in reverse start order and its containers (containers are stopped, not removed, so data volumes survive). Envs that required this env are stopped first only with `--force`; without it Coxia refuses. Envs that were started only to serve this one stop with it. Shared containers stay while another env still uses them or `keep` is set, and `down` says so. |
+| `coxia down [ENV] [--force] [--json]` | Stops the env's processes in reverse start order and its containers (containers are stopped, not removed, so data volumes survive). Envs that required this env are stopped first only with `--force`; without it Coxia refuses. Envs that were started only to serve this one stop with it. Shared containers stay while another env still uses them or `keep` is set, and `down` says so. `down` works from what `up` recorded in the state, so it still stops an env whose config changed, is no longer trusted or does not load. Without `ENV` and with a config that does not load, it exits 2 and lists the envs that have state. |
 | `coxia status [ENV] [--json]` | Shows each process and service of every env with state, or of one env. It prints nothing when nothing has been started. |
 | `coxia logs [NAMES...] [--env ENV] [-f] [--except NAMES] [--since DURATION] [--grep TEXT] [--timestamps] [--json]` | Merges the logs of processes and containers. `NAMES` are process names, service names or views; with none, the env's `logs.default` or everything. `--except` takes one name per flag or a comma list. `--since` takes `<n>s`, `<n>m`, `<n>h` or `<n>d`; lines without a timestamp always pass. `--grep` is a plain substring. `--timestamps` adds local `HH:MM:SS.mmm`. `-f` follows. The command works after `down` or a crash. |
 | `coxia list [GROUP] [--here] [--format NAME] [--json]` | Lists env names. `--here` keeps envs that apply to the current directory. `--format` renders through a format and cannot be combined with `--json`. |

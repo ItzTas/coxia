@@ -13,7 +13,9 @@ use serde::de::DeserializeOwned;
 use crate::paths::Paths;
 
 pub use lock::FileLock;
-pub use types::{EnvState, NodeState, NodeStatus, STATE_VERSION, SharedState};
+pub use types::{
+    EnvSnapshot, EnvState, NodeState, NodeStatus, ProcessSnapshot, STATE_VERSION, SharedState,
+};
 
 const FILE_MODE: u32 = 0o600;
 

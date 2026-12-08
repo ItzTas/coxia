@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use crate::app::App;
 use crate::compose::{ComposeProject, ContainerRef, compose};
 use crate::lua::{Phase, set_phase};
-use crate::state::{EnvState, FileLock, NodeState, NodeStatus, StateStore};
+use crate::state::{EnvSnapshot, EnvState, FileLock, NodeState, NodeStatus, StateStore};
 
 use super::containers::{Holding, prune_holders};
 use super::hooks::{HookEvent, run_after_hooks};
@@ -77,7 +77,7 @@ struct Downer<'a> {
     visiting: BTreeSet<String>,
     nodes: Vec<NodeReport>,
     kept: Vec<KeptNode>,
-    downed: Vec<String>,
+    downed: Vec<(String, EnvSnapshot)>,
 }
 
 enum Outcome {
@@ -107,10 +107,11 @@ impl Downer<'_> {
         let Some(state) = self.store.read_env(env)? else {
             return Ok(());
         };
+        let snapshot = state.snapshot.clone();
         self.stop_nodes(state).await?;
         self.release(env).await?;
         self.store.remove_env(env)?;
-        self.downed.push(env.to_string());
+        self.downed.push((env.to_string(), snapshot));
         Ok(())
     }
 
@@ -185,9 +186,11 @@ impl Downer<'_> {
             let holding = Holding::Leave(env);
             let held_by =
                 prune_holders(&self.runners, self.store, &container.service, holding).await?;
-            let keep = self.keeps(&container.service);
-            if keep || !held_by.is_empty() {
-                return Ok(Outcome::Kept { held_by, keep });
+            if container.keep || !held_by.is_empty() {
+                return Ok(Outcome::Kept {
+                    held_by,
+                    keep: container.keep,
+                });
             }
         }
         let project = ComposeProject::open(&self.app.paths.state_dir, &container.project)?;
@@ -196,14 +199,6 @@ impl Downer<'_> {
         }
         compose(&project, &["stop", &container.service]).await?;
         Ok(Outcome::Stopped)
-    }
-
-    fn keeps(&self, service: &str) -> bool {
-        self.app
-            .config
-            .services
-            .get(service)
-            .is_some_and(|def| def.shared && def.keep)
     }
 
     async fn release(&mut self, env: &str) -> Result<(), DownError> {
