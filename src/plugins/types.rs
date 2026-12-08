@@ -46,6 +46,8 @@ pub struct RunnerImpl {
 #[derive(Debug, Clone)]
 pub struct KindImpl {
     pub plugin: String,
+    pub options: Schema,
+    pub contribution: Schema,
     pub table: Table,
 }
 

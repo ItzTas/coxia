@@ -77,7 +77,7 @@ fn runner_schema() -> Schema {
 fn kind_schema() -> Schema {
     record(&[
         ("options", Scalar::Table, false),
-        ("contribution", Scalar::Function, false),
+        ("contribution", Scalar::Table, true),
         ("owns", Scalar::Function, true),
         ("fragment", Scalar::Function, false),
         ("ready", Scalar::Function, false),
@@ -140,6 +140,22 @@ fn entries(
     Ok(found)
 }
 
+fn kind_schema_field(table: &Table, kind: &str, key: &str) -> Result<Schema, SchemaError> {
+    let value = table.get::<Value>(key).map_err(bad)?;
+    if value.is_nil() {
+        return Ok(Schema::Record {
+            fields: BTreeMap::new(),
+            optional: true,
+        });
+    }
+    Schema::from_lua(&value).map_err(|err| match err {
+        SchemaError::BadSchema(message) => {
+            SchemaError::BadSchema(format!("kinds.{kind}.{key}: {message}"))
+        }
+        other => other,
+    })
+}
+
 fn read_hooks(plugin: &str, hooks: Table) -> Result<Vec<HookImpl>, SchemaError> {
     hooks_schema().check(&Value::Table(hooks.clone()), "hooks")?;
     let mut found = Vec::new();
@@ -168,6 +184,8 @@ fn read_contributions(plugin: &str, fields: &mut Fields) -> Result<Contributions
     for (name, table) in entries(fields.opt("kinds")?, &kind_schema(), "kinds")? {
         let kind = KindImpl {
             plugin: plugin.to_string(),
+            options: kind_schema_field(&table, &name, "options")?,
+            contribution: kind_schema_field(&table, &name, "contribution")?,
             table,
         };
         contributions.kinds.push((name, kind));

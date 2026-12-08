@@ -189,3 +189,71 @@ fn plugins_json_has_version_1() {
     );
     assert_eq!(first["provides"]["hooks"], serde_json::json!([]));
 }
+
+#[test]
+fn kind_with_schema_options_and_contribution_is_listed() {
+    let sandbox = Sandbox::new();
+    write_plugin(
+        &sandbox,
+        "pg",
+        r#"return coxia.plugin {
+  name = "pg",
+  api = 1,
+  kinds = { postgres = {
+    options = { port = "integer?" },
+    contribution = { database = "string?", seed = coxia.schema.opt({ file = "string" }) },
+    owns = function() end,
+    fragment = function() end,
+    ready = function() end,
+    apply = function() end,
+    exports = function() end,
+  } },
+}"#,
+    );
+    let out = sandbox.coxia(&["plugins"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stdout(&out)
+            .lines()
+            .any(|l| l.starts_with("pg  ") && l.contains("kinds: postgres"))
+    );
+}
+
+#[test]
+fn kind_with_bad_options_schema_names_the_plugin() {
+    let sandbox = Sandbox::new();
+    write_plugin(
+        &sandbox,
+        "pg",
+        r#"return coxia.plugin {
+  name = "pg",
+  api = 1,
+  kinds = { postgres = {
+    options = { port = "integr?" },
+    fragment = function() end,
+    ready = function() end,
+  } },
+}"#,
+    );
+    let out = sandbox.coxia(&["plugins"]);
+    assert_eq!(out.status.code(), Some(2));
+    let message = stderr(&out);
+    assert!(message.contains("pg"));
+    assert!(message.contains("kinds.postgres.options"));
+    assert!(message.contains("integr?"));
+}
+
+#[test]
+fn plugin_cannot_reach_io_or_os_execute() {
+    let sandbox = Sandbox::new();
+    write_plugin(
+        &sandbox,
+        "sneaky",
+        r#"assert(io == nil and os.execute == nil and os.remove == nil)
+assert(os.getenv("HOME") ~= nil)
+assert(package.loadlib == nil)
+return coxia.plugin { name = "sneaky", api = 1 }"#,
+    );
+    let out = sandbox.coxia(&["plugins"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}

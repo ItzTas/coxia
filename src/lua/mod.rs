@@ -24,6 +24,7 @@ pub const API_VERSION: i64 = 1;
 
 pub fn new_runtime(paths: &Paths) -> mlua::Result<Lua> {
     let lua = Lua::new();
+    restrict_stdlib(&lua)?;
     let exe = std::env::current_exe().map_err(mlua::Error::external)?;
     lua.set_app_data(LuaCtx {
         exe,
@@ -54,6 +55,21 @@ pub fn new_runtime(paths: &Paths) -> mlua::Result<Lua> {
     )?;
     lua.globals().set("coxia", coxia)?;
     Ok(lua)
+}
+
+fn restrict_stdlib(lua: &Lua) -> mlua::Result<()> {
+    let globals = lua.globals();
+    globals.set("io", mlua::Value::Nil)?;
+    let os: mlua::Table = globals.get("os")?;
+    let safe = lua.create_table()?;
+    for name in ["getenv", "time", "date", "clock"] {
+        safe.set(name, os.get::<mlua::Value>(name)?)?;
+    }
+    globals.set("os", safe)?;
+    let package: mlua::Table = globals.get("package")?;
+    package.set("cpath", "")?;
+    package.set("loadlib", mlua::Value::Nil)?;
+    Ok(())
 }
 
 pub fn set_phase(lua: &Lua, phase: Phase) {
