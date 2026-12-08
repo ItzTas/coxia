@@ -88,7 +88,7 @@ impl Drop for Tmux {
         let vars = [("TMUX_TMPDIR", self.socket_var())];
         let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
         stop_host_processes(&self.sandbox, &self.envs, &vars);
-        let _ = self.tmux(&["kill-server"]);
+        let _ = self.tmux_command(&["kill-server"]).output();
     }
 }
 
@@ -337,31 +337,42 @@ fn failing_config(tmux: &Tmux, process_extra: &str, windows: &str) {
 
 #[test]
 fn bad_windows_are_config_errors_naming_env_plugin_and_window() {
-    let cases = [
-        ("", r#"{ name = "w1", proc = "p", cmd = "x" }"#, "w1"),
-        ("", r#"{ name = "w2", proc = "ghost" }"#, "w2"),
+    let named = ["env `e`", "plugin `tmux`"];
+    let cases: [(&str, &str, &[&str]); 6] = [
+        ("", r#"{ name = "w1", proc = "p", cmd = "x" }"#, &["`w1`"]),
+        (
+            "",
+            r#"{ name = "w2", proc = "ghost" }"#,
+            &["`w2`", "`ghost`"],
+        ),
         (
             "",
             r#"{ name = "d", cmd = "x" }, { name = "d", cmd = "y" }"#,
-            "d",
+            &["`d`"],
         ),
-        ("", r#"{ name = "w4" }"#, "w4"),
+        ("", r#"{ name = "w4" }"#, &["`w4`"]),
         (
             r#"runner = "background","#,
             r#"{ name = "w5", proc = "p" }"#,
-            "w5",
+            &["`w5`", "`background`"],
         ),
-        ("", r#"{ name = "w6", cmd = "x", bogus = 1 }"#, "bogus"),
+        (
+            "",
+            r#"{ name = "w6", cmd = "x", bogus = 1 }"#,
+            &["env[e].tmux", "bogus"],
+        ),
     ];
-    for (process_extra, windows, needle) in cases {
+    for (process_extra, windows, needles) in cases {
         let tmux = Tmux::new(&[]);
         failing_config(&tmux, process_extra, windows);
         for args in [["list", "--json"], ["up", "e"]] {
             let out = tmux.coxia(&args);
             assert_eq!(out.status.code(), Some(2), "{windows}: {}", stderr(&out));
             let message = stderr(&out);
-            for expected in ["e", "tmux", needle] {
-                assert!(message.contains(expected), "{windows}: {message}");
+            let schema = needles[0].starts_with("env[");
+            let expected = if schema { vec![] } else { named.to_vec() };
+            for needle in expected.iter().chain(needles) {
+                assert!(message.contains(needle), "{windows}: {message}");
             }
         }
     }
@@ -492,4 +503,115 @@ async fn variables_reach_the_process_intact() {
 
     let log = std::fs::read_to_string(tmux.log_of("e", "p")).unwrap();
     assert!(log.contains(r#"[it's a $HOME "x"]"#), "{log}");
+}
+
+#[test]
+fn a_reserved_variable_name_is_refused() {
+    let tmux = Tmux::new(&["e"]);
+    tmux.sandbox.write_config(&format!(
+        r#"env "e" {{ processes = {{ p = {{ path = "{}", run = "true", runner = "tmux", vars = {{ COXIA_RUN = "x" }} }} }} }}"#,
+        tmux.dir()
+    ));
+    let out = tmux.coxia(&["up", "e"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("`COXIA_RUN` is reserved"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+struct Downed<'a>(&'a Sandbox);
+
+impl Drop for Downed<'_> {
+    fn drop(&mut self) {
+        stop_host_processes(self.0, &["e".to_string()], &[]);
+    }
+}
+
+#[test]
+fn after_down_removes_the_leftover_start_files() {
+    let fake = FakeTmux::new();
+    let _downed = Downed(&fake.sandbox);
+    fake.sandbox.write_config(&format!(
+        r#"env "e" {{
+  processes = {{ p = {{ path = "{}", run = "sleep 300" }} }},
+  tmux = {{ windows = {{}} }},
+}}"#,
+        fake.sandbox.dir.path().display()
+    ));
+    let up = fake.attach(None, &["up", "e"]);
+    assert!(up.status.success(), "{}", stderr(&up));
+    let folder = fake.sandbox.dir.path().join("state/coxia/tmux");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mine = folder.join("go-e.AAAA.part");
+    let other = folder.join("go-f.AAAA.part");
+    std::fs::write(&mine, "SECRET=1").unwrap();
+    std::fs::write(&other, "SECRET=2").unwrap();
+
+    let down = fake.attach(None, &["down", "e"]);
+    assert!(down.status.success(), "{}", stderr(&down));
+
+    assert!(!mine.exists());
+    assert!(other.exists());
+}
+
+#[tokio::test]
+#[ignore = "needs tmux"]
+async fn a_variable_named_n_arrives_intact() {
+    let tmux = Tmux::new(&["e"]);
+    tmux.sandbox.write_config(&format!(
+        r#"env "e" {{ processes = {{ p = {{
+  path = "{}", run = [[echo "[$n]"; sleep 300]], runner = "tmux",
+  vars = {{ n = "v1" }},
+  ready = {{ log = "[v1]", timeout = 10 }},
+}} }} }}"#,
+        tmux.dir()
+    ));
+    let out = tmux.coxia(&["up", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[tokio::test]
+#[ignore = "needs tmux"]
+async fn a_split_process_window_keeps_its_process_on_up() {
+    let tmux = Tmux::new(&["e"]);
+    let dir = tmux.dir();
+    tmux.sandbox.write_config(&format!(
+        r#"env "e" {{
+  processes = {{ api = {api}, extra = {extra} }},
+  tmux = {{ windows = {{ {{ name = "api", proc = "api" }} }} }},
+}}"#,
+        api = tmux_process(&dir, "api"),
+        extra = tmux_process(&dir, "extra"),
+    ));
+    assert!(tmux.coxia(&["up", "e"]).status.success());
+    let before = (pane_pid(&tmux, "e", "api"), pane_pid(&tmux, "e", "extra"));
+    for window in ["api", "extra"] {
+        let target = format!("=coxia-e:{window}");
+        assert!(
+            tmux.tmux(&["split-window", "-d", "-t", &target])
+                .status
+                .success()
+        );
+        let split = tmux.tmux(&["select-pane", "-t", &format!("{target}.1")]);
+        assert!(split.status.success(), "{}", stderr(&split));
+    }
+
+    let status = tmux.coxia(&["status", "e", "--json"]);
+    let doc: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    for node in doc["envs"][0]["nodes"].as_array().unwrap() {
+        assert_eq!(node["status"], "ready", "{doc}");
+    }
+    let out = tmux.coxia(&["up", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    assert_eq!(
+        (pane_pid(&tmux, "e", "api"), pane_pid(&tmux, "e", "extra")),
+        before
+    );
+    for window in ["api", "extra"] {
+        let panes = tmux.tmux(&["list-panes", "-t", &format!("=coxia-e:{window}")]);
+        assert_eq!(stdout(&panes).lines().count(), 2, "{window}");
+    }
 }

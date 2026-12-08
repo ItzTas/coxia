@@ -1,17 +1,20 @@
 local PANE_SCRIPT = table.concat({
-  "n=0",
+  "COXIA_WAIT=0",
   'while [ ! -e "$COXIA_GO" ]; do',
-  "  n=$((n + 1))",
-  '  if [ "$n" -gt 600 ]; then echo "coxia: the start file never appeared, giving up" >&2; exit 1; fi',
+  "  COXIA_WAIT=$((COXIA_WAIT + 1))",
+  '  if [ "$COXIA_WAIT" -gt 600 ]; then echo "coxia: the start file never appeared, giving up" >&2; exit 1; fi',
   "  sleep 0.05",
   "done",
-  '. "$COXIA_GO"; rm -f "$COXIA_GO"; unset COXIA_GO n; eval "$COXIA_RUN"',
+  'COXIA_SETUP=$(cat "$COXIA_GO"); rm -f "$COXIA_GO"; unset COXIA_GO COXIA_WAIT',
+  'eval "$COXIA_SETUP"; unset COXIA_SETUP; eval "$COXIA_RUN"',
 }, "\n")
+local RESERVED_VARS = { COXIA_GO = true, COXIA_RUN = true, COXIA_WAIT = true, COXIA_SETUP = true }
 local WINDOW_KINDS = { "proc", "cmd", "dir", "logs" }
 local ALLOWED_PAIRS = { ["cmd"] = true, ["dir"] = true, ["logs"] = true, ["proc"] = true, ["cmd,dir"] = true }
 local LOCK_TIMEOUT_SECS = 30
 local LOCK_INTERVAL_MS = 20
 local WINDOW_OPTION = "@coxia_window"
+local PANE_OPTION = "@coxia_pane"
 
 local busy = false
 
@@ -23,8 +26,12 @@ local function quote(text)
   return "'" .. text:gsub("'", "'\\''") .. "'"
 end
 
+local function slug_of(env)
+  return (env:gsub("[:.]", "-"))
+end
+
 local function session_of(env)
-  return "coxia-" .. env:gsub("[:.]", "-")
+  return "coxia-" .. slug_of(env)
 end
 
 local function tmux(args)
@@ -96,12 +103,12 @@ local function create_in_new_session(session, spec, flags)
   for _, flag in ipairs(flags) do
     args[#args + 1] = flag
   end
-  local id, pid, actual = run(args):match("(@%d+) (%d+) (%d+)")
+  local id, pid, actual, pane = run(args):match("(@%d+) (%d+) (%d+) (%%%d+)")
   local target = spec.index or spec.floor
   if target and tonumber(actual) ~= target then
     run({ "move-window", "-s", id, "-t", "=" .. session .. ":" .. target })
   end
-  return id, tonumber(pid)
+  return id, tonumber(pid), pane
 end
 
 local function create_in_session(session, spec, flags)
@@ -118,12 +125,28 @@ local function create_in_session(session, spec, flags)
   for _, flag in ipairs(flags) do
     args[#args + 1] = flag
   end
-  local id, pid = run(args):match("(@%d+) (%d+)")
-  return id, tonumber(pid)
+  local id, pid, pane = run(args):match("(@%d+) (%d+) %d+ (%%%d+)")
+  return id, tonumber(pid), pane
+end
+
+local function release_stale(session, key)
+  local format = "#{pane_id}\t#{" .. PANE_OPTION .. "}"
+  local out = run({ "list-panes", "-s", "-t", "=" .. session, "-F", format })
+  for pane, owner in out:gmatch("(%%%d+)\t([^\t\n]*)") do
+    if owner == key then
+      tmux({ "kill-pane", "-t", pane })
+    end
+  end
+  if has_session(session) then
+    local window = find_window(session, key)
+    if window then
+      tmux({ "set-option", "-w", "-u", "-t", window.id, WINDOW_OPTION })
+    end
+  end
 end
 
 local function create_window(session, spec)
-  local flags = { "-P", "-F", "#{window_id} #{pane_pid} #{window_index}" }
+  local flags = { "-P", "-F", "#{window_id} #{pane_pid} #{window_index} #{pane_id}" }
   if spec.cwd then
     flags[#flags + 1] = "-c"
     flags[#flags + 1] = spec.cwd
@@ -136,20 +159,18 @@ local function create_window(session, spec)
     flags[#flags + 1] = word
   end
   return exclusive(function()
-    if spec.replace and has_session(session) then
-      local stale = find_window(session, spec.key)
-      if stale then
-        tmux({ "kill-window", "-t", stale.id })
-      end
+    if spec.reclaim and has_session(session) then
+      release_stale(session, spec.key)
     end
-    local id, pid
+    local id, pid, pane
     if has_session(session) then
-      id, pid = create_in_session(session, spec, flags)
+      id, pid, pane = create_in_session(session, spec, flags)
     else
-      id, pid = create_in_new_session(session, spec, flags)
+      id, pid, pane = create_in_new_session(session, spec, flags)
     end
     run({ "set-option", "-w", "-t", id, WINDOW_OPTION, spec.key })
-    return { id, pid }
+    run({ "set-option", "-p", "-t", pane, PANE_OPTION, spec.key })
+    return { id, pid, pane }
   end)
 end
 
@@ -269,8 +290,8 @@ local function layout_position(layout, process)
   end
 end
 
-local function window_state(handle)
-  local result = tmux({ "display-message", "-p", "-t", handle.window, "#{pane_pid} #{pane_dead}" })
+local function pane_state(handle)
+  local result = tmux({ "display-message", "-p", "-t", handle.pane, "#{pane_pid} #{pane_dead}" })
   if result.code ~= 0 then
     return nil
   end
@@ -281,9 +302,9 @@ local function window_state(handle)
   return { dead = dead == "1" }
 end
 
-local function new_go_path(ctx)
-  local script = 'umask 077; mkdir -p "$1" && mktemp -u "$1/go.XXXXXXXXXX"'
-  local result = coxia.exec({ "sh", "-c", script, "sh", ctx.state_dir .. "/tmux" })
+local function new_go_path(ctx, env)
+  local script = 'umask 077; mkdir -p "$1" && mktemp -u "$1/go-$2.XXXXXXXXXX"'
+  local result = coxia.exec({ "sh", "-c", script, "sh", ctx.state_dir .. "/tmux", slug_of(env) })
   if result.code ~= 0 then
     error("tmux: cannot prepare the start file: " .. trim(result.stderr), 0)
   end
@@ -294,6 +315,9 @@ local function go_content(proc)
   local names = sorted_names(proc.vars)
   local lines = {}
   for _, name in ipairs(names) do
+    if RESERVED_VARS[name] then
+      error("tmux: process `" .. proc.name .. "`: variable `" .. name .. "` is reserved by coxia", 0)
+    end
     if not name:match("^[%a_][%w_]*$") then
       error("tmux: process `" .. proc.name .. "`: variable `" .. name .. "` is not a shell identifier", 0)
     end
@@ -333,9 +357,9 @@ local function start(proc, ctx)
   local spec = {
     name = proc.name,
     key = "p:" .. proc.name,
-    replace = true,
+    reclaim = true,
     cwd = proc.cwd,
-    environment = { "COXIA_GO=" .. new_go_path(ctx) },
+    environment = { "COXIA_GO=" .. new_go_path(ctx, proc.env) },
     command = { "sh", "-c", PANE_SCRIPT },
   }
   local go = spec.environment[1]:sub(#"COXIA_GO=" + 1)
@@ -349,24 +373,24 @@ local function start(proc, ctx)
     end
   end
   local created = create_window(session, spec)
-  local id, pid = created[1], created[2]
+  local id, pid, pane = created[1], created[2], created[3]
   local ok, identity = pcall(release, proc, ctx, id, pid, go, content)
   if not ok then
-    tmux({ "kill-window", "-t", id })
+    tmux({ "kill-pane", "-t", pane })
     error(identity, 0)
   end
-  return { session = session, window = id, pgid = pid, start_ticks = identity.start_ticks }
+  return { session = session, window = id, pane = pane, pgid = pid, start_ticks = identity.start_ticks }
 end
 
 local function alive(handle, ctx)
-  local state = window_state(handle)
+  local state = pane_state(handle)
   return state ~= nil and not state.dead and coxia.proc.alive(handle)
 end
 
 local function stop(handle, grace_secs, ctx)
   coxia.proc.stop(handle, grace_secs)
-  if window_state(handle) then
-    tmux({ "kill-window", "-t", handle.window })
+  if pane_state(handle) then
+    tmux({ "kill-pane", "-t", handle.pane })
   end
 end
 
@@ -401,6 +425,7 @@ local function after_down(env, ctx)
   if not uses_tmux(env) then
     return
   end
+  coxia.exec({ "sh", "-c", 'rm -f "$1"/go-"$2".*', "sh", ctx.state_dir .. "/tmux", slug_of(env.name) })
   local session = session_of(env.name)
   local ok, exists = pcall(has_session, session)
   if ok and exists then
