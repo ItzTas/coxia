@@ -172,11 +172,17 @@ impl Stack {
         serde_json::from_str::<serde_json::Value>(&text).unwrap()["holders"].clone()
     }
 
-    fn process_handle(&self, env: &str, name: &str) -> Option<ProcHandle> {
+    fn node(&self, env: &str, name: &str) -> serde_json::Value {
         let file = self.state_dir().join(format!("envs/{env}.json"));
-        let text = std::fs::read_to_string(file).ok()?;
-        let state: serde_json::Value = serde_json::from_str(&text).ok()?;
-        serde_json::from_value(state["nodes"][name]["handle"].clone()).ok()
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return serde_json::Value::Null;
+        };
+        let state: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        state["nodes"][name].clone()
+    }
+
+    fn process_handle(&self, env: &str, name: &str) -> Option<ProcHandle> {
+        serde_json::from_value(self.node(env, name)["handle"].clone()).ok()
     }
 }
 
@@ -482,5 +488,41 @@ fn up_in_a_terminal_says_when_a_container_starts() {
     assert!(
         text.contains("svc: starting container (first run pulls the image)"),
         "{text}"
+    );
+}
+
+#[test]
+fn an_interrupted_up_marks_the_starting_service_failed_and_down_stops_it() {
+    let mut stack = Stack::new(&["e"]);
+    stack.plugin(FAKE_PLUGIN);
+    let marker = stack.sandbox.dir.path().join("up-started");
+    let calls = stack.fake_docker(&format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \" $* \" in\n  *\" up -d \"*) touch '{}'; sleep 30 ;;\nesac\nexit 0\n",
+        stack.sandbox.dir.path().join("docker-calls").display(),
+        marker.display()
+    ));
+    stack.sandbox.write_config(OWNED);
+    let child = stack
+        .command(&["up", "e"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(marker.exists(), "up -d never started");
+    kill_process(Pid::from_raw(child.id() as i32).unwrap(), Signal::INT).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("interrupted"), "{}", stderr(&out));
+    assert_eq!(stack.node("e", "service:svc")["status"], "failed");
+
+    stack.ok(&["down", "e"]);
+    let calls = std::fs::read_to_string(calls).unwrap();
+    assert!(
+        calls.lines().any(|call| call.ends_with(" stop svc")),
+        "{calls}"
     );
 }

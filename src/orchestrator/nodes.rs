@@ -132,6 +132,22 @@ impl Run<'_> {
         })
     }
 
+    pub(super) fn fail_starting_services(&self) -> Result<(), StateError> {
+        let envs: Vec<String> = self.states.borrow().keys().cloned().collect();
+        for env in envs {
+            self.edit(&env, |state| {
+                let starting = state
+                    .nodes
+                    .values_mut()
+                    .filter(|node| node.runner.is_none() && node.status == NodeStatus::Starting);
+                for node in starting {
+                    node.status = NodeStatus::Failed;
+                }
+            })?;
+        }
+        Ok(())
+    }
+
     fn kind_of(&self, service: &str) -> Result<(&ServiceDef, &KindImpl), Failure> {
         let def = self
             .app

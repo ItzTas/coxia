@@ -201,6 +201,7 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
             },
             _ = interrupt.recv() => {
                 if interrupted {
+                    run.fail_starting_services()?;
                     return Err(UpError::Interrupted { env: env.to_string() });
                 }
                 interrupted = true;
@@ -210,6 +211,7 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
     }
 
     if interrupted {
+        run.fail_starting_services()?;
         return Err(UpError::Interrupted {
             env: env.to_string(),
         });
