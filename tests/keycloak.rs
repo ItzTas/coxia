@@ -321,10 +321,17 @@ fn token_has_roles_groups_and_organization() {
             .unwrap()
             .contains(&Value::from("/acme/gestor"))
     );
+    let organizations = match &claims["organization"] {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(String::from))
+            .collect::<Vec<_>>(),
+        Value::Object(map) => map.keys().cloned().collect(),
+        other => panic!("unexpected organization claim: {other}"),
+    };
     assert!(
-        claims["organization"]
-            .as_object()
-            .is_some_and(|orgs| orgs.contains_key("acme"))
+        organizations.contains(&"acme".to_string()),
+        "{organizations:?}"
     );
 
     let log = stack.log("a");
