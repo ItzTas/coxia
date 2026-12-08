@@ -70,11 +70,19 @@ fn command_line(args: &[String]) -> String {
     format!("docker {}", args.join(" "))
 }
 
+fn indented(stderr: &str) -> String {
+    if stderr.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<String> = stderr.lines().map(|line| format!("  {line}")).collect();
+    format!(":\n{}", lines.join("\n"))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ComposeError {
     #[error("cannot run `docker`: {0}")]
     Spawn(#[source] std::io::Error),
-    #[error("`{}` exited with code {code}: {}", command_line(.args), .stderr.trim())]
+    #[error("`{}` exited with code {code}{}", command_line(.args), indented(.stderr))]
     Failed {
         args: Vec<String>,
         code: i32,

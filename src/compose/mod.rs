@@ -1,5 +1,6 @@
 mod group;
 mod ps;
+mod stderr;
 mod types;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,6 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::process::Command;
 
 use group::Group;
+use stderr::{command_stderr, failure_stderr};
 
 use crate::config::{SHARED_SLUG, ServiceDef, env_slug};
 use crate::state::{StateError, check_name, read_json, write_json};
@@ -23,6 +25,7 @@ const PREFIX_VAR: &str = "COXIA_COMPOSE_PREFIX";
 const DEFAULT_PREFIX: &str = "coxia";
 const DOCKER: &str = "docker";
 const COMPOSE_DIR: &str = "compose";
+const PODMAN_WARNINGS_VAR: &str = "PODMAN_COMPOSE_WARNING_LOGS";
 
 #[derive(Deserialize)]
 struct Document {
@@ -155,6 +158,7 @@ fn prepare<'a>(
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .env(PODMAN_WARNINGS_VAR, "false")
 }
 
 async fn read_all(mut pipe: impl AsyncRead + Unpin) -> Result<String, ComposeError> {
@@ -193,24 +197,19 @@ async fn run(
     Ok(ComposeOutput {
         code: status.code().unwrap_or(-1),
         stdout,
-        stderr,
+        stderr: command_stderr(&stderr),
     })
 }
 
-fn full_args(project: &ComposeProject, args: &[&str]) -> Vec<String> {
-    let file = project.file.display().to_string();
-    ["compose", "-p", &project.name, "-f", &file]
-        .iter()
-        .chain(args)
-        .map(|arg| arg.to_string())
-        .collect()
-}
-
-fn failed(project: &ComposeProject, args: &[&str], code: i32, stderr: String) -> ComposeError {
+fn failed(project: &ComposeProject, args: &[&str], code: i32, stderr: &str) -> ComposeError {
     ComposeError::Failed {
-        args: full_args(project, args),
+        args: ["compose", "-p", &project.name]
+            .iter()
+            .chain(args)
+            .map(|arg| arg.to_string())
+            .collect(),
         code,
-        stderr,
+        stderr: failure_stderr(stderr),
     }
 }
 
@@ -230,7 +229,7 @@ async fn checked(
     if output.code == 0 {
         return Ok(output);
     }
-    Err(failed(project, args, output.code, output.stderr))
+    Err(failed(project, args, output.code, &output.stderr))
 }
 
 pub async fn exec(
@@ -324,12 +323,12 @@ pub async fn stream(
     };
     let (read, errors) = tokio::join!(read_out, read_all(stderr));
     read?;
-    let errors = errors?;
+    let errors = command_stderr(&errors?);
     let status = group.wait().await?;
     if status.success() {
         return Ok(());
     }
-    Err(failed(project, args, status.code().unwrap_or(-1), errors))
+    Err(failed(project, args, status.code().unwrap_or(-1), &errors))
 }
 
 #[cfg(test)]
@@ -540,38 +539,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_compose_error_contains_stderr() {
+    async fn a_failed_call_shows_the_command_and_the_indented_stderr() {
         let dir = tempfile::tempdir().unwrap();
         let project = project(dir.path(), json!({}));
         let err = checked(fake_docker(dir.path(), 1), &project, &["up", "-d", "pg"])
             .await
             .unwrap_err();
-        let ComposeError::Failed { args, code, stderr } = &err else {
-            panic!("{err}");
-        };
-        assert_eq!(*code, 1);
         assert_eq!(
-            args,
-            &[
-                "compose",
-                "-p",
-                "coxia-shared",
-                "-f",
-                &file_arg(&project),
-                "up",
-                "-d",
-                "pg"
-            ]
+            err.to_string(),
+            "`docker compose -p coxia-shared up -d pg` exited with code 1:\n  Error response from daemon: port is already allocated"
         );
-        assert!(stderr.contains("port is already allocated"), "{stderr}");
-        let message = err.to_string();
-        assert!(message.contains("port is already allocated"), "{message}");
-        assert!(message.contains("up -d pg"), "{message}");
-        assert!(message.contains("code 1"), "{message}");
     }
 
     #[tokio::test]
-    async fn banner_on_stderr_with_exit_0_is_success() {
+    async fn exit_code_0_is_success_whatever_stderr_says() {
         let dir = tempfile::tempdir().unwrap();
         let project = project(dir.path(), json!({}));
         let output = checked(fake_docker(dir.path(), 0), &project, &["stop", "pg"])
@@ -585,6 +566,26 @@ mod tests {
                 file_arg(&project)
             )
         );
-        assert!(output.stderr.contains(BANNER));
+        assert_eq!(
+            output.stderr,
+            "Error response from daemon: port is already allocated\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn command_stderr_drops_podman_lines_and_ansi_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path(), json!({}));
+        let command = docker_script(
+            dir.path(),
+            &format!(
+                "echo '{BANNER}' >&2\nprintf '\\033[1mcat: x: No such file\\033[0m\\n\\n' >&2\necho \"Error: executing /usr/lib/docker/cli-plugins/docker-compose $*: exit status 1\" >&2\nexit 1\n"
+            ),
+        );
+        let output = run(command, &project, &["exec", "-T", "pg", "cat", "x"], None)
+            .await
+            .unwrap();
+        assert_eq!(output.code, 1);
+        assert_eq!(output.stderr, "cat: x: No such file\n\n");
     }
 }

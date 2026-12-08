@@ -251,26 +251,36 @@ fn sleeper(path: &Path) -> String {
     )
 }
 
+const DAEMON_ERROR: &str = "Error response from daemon: rootlessport listen tcp 127.0.0.1:5432: bind: address already in use";
+
 #[test]
-fn up_failure_names_the_service_and_shows_compose_stderr() {
+fn up_failure_shows_the_service_the_command_and_only_the_daemon_error() {
     let mut stack = Stack::new(&["e"]);
     stack.plugin(FAKE_PLUGIN);
-    stack.fake_docker(
+    stack.fake_docker(&format!(
         r#"#!/bin/sh
 echo 'Emulate Docker CLI using podman. Create /etc/containers/nodocker to quiet msg.' >&2
+[ "$PODMAN_COMPOSE_WARNING_LOGS" = false ] || printf '\033[4m>>>> Executing external compose provider "/usr/lib/docker/cli-plugins/docker-compose". Please see podman-compose(1) for how to disable this message. <<<<\n\n\033[0m' >&2
 case " $* " in
-  *" up -d "*) echo 'Error response from daemon: port is already allocated' >&2; exit 1 ;;
+  *" up -d "*)
+    printf ' Image busybox:stable Pulling \n Network p_default Creating \n Volume p_svc-data Created \n Container p-svc-1 Creating \n Container p-svc-1 Starting \n Container p-svc-1 {DAEMON_ERROR} \n' >&2
+    printf '\033[31m{DAEMON_ERROR}\033[0m\n' >&2
+    echo "Error: executing /usr/lib/docker/cli-plugins/docker-compose $*: exit status 1" >&2
+    exit 1 ;;
 esac
 exit 0
-"#,
-    );
+"#
+    ));
     stack.sandbox.write_config(OWNED);
     let out = stack.coxia(&["up", "e"]);
     assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
-    let message = stderr(&out);
-    assert!(message.contains("service:svc failed"), "{message}");
-    assert!(message.contains("port is already allocated"), "{message}");
-    assert!(message.contains("up -d svc"), "{message}");
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "coxia: service:svc failed: `docker compose -p {} up -d svc` exited with code 1:\n  {DAEMON_ERROR}\n",
+            stack.project(Some("e"))
+        )
+    );
 }
 
 #[test]
