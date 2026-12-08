@@ -14,6 +14,7 @@ use crate::graph::{Graph, NodeId};
 use crate::lua::{Phase, set_phase};
 use crate::state::{EnvState, StateStore};
 
+use super::hooks::{HookEvent, run_hooks};
 use super::nodes::Run;
 use super::runner::Runners;
 use super::types::{Failure, NodeReport, UpError, UpReport};
@@ -148,6 +149,7 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
         true => Some(store.lock_shared()?),
         false => None,
     };
+    run_hooks(app, &store, HookEvent::BeforeUp, env).await?;
     let states = prepare(app, &store, &graph, env).await?;
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let run = Run {
@@ -244,6 +246,7 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
             },
             log_tail: Vec::new(),
         })?;
+    run_hooks(app, &store, HookEvent::AfterUp, env).await?;
     let nodes = order.iter().filter_map(|id| reports.remove(id)).collect();
     Ok(UpReport {
         env: env.to_string(),

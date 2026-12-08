@@ -1,5 +1,6 @@
 mod containers;
 mod down;
+mod hooks;
 mod nodes;
 mod runner;
 mod status;
@@ -8,6 +9,7 @@ mod up;
 mod vars;
 
 pub use down::down;
+pub use hooks::{HookEvent, run_hooks};
 pub use status::status;
 pub use types::{
     DownError, DownReport, EnvStatus, NodeReport, RunnerError, StatusError, StatusNode, UpError,

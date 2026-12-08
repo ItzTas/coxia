@@ -2,6 +2,7 @@ use mlua::{LuaSerdeExt, Table};
 use std::path::Path;
 
 use crate::app::App;
+use crate::config::{EnvDef, ProcessDef};
 use crate::lua::LuaCtx;
 use crate::plugins::{PluginError, RunnerImpl, call};
 use crate::state::{EnvState, StateStore};
@@ -32,6 +33,12 @@ pub fn plugin_context(
         .unwrap_or_default();
     let table = lua.create_table().map_err(lua_error(plugin))?;
     table.set("exe", exe).map_err(lua_error(plugin))?;
+    table
+        .set("home", app.paths.home.display().to_string())
+        .map_err(lua_error(plugin))?;
+    table
+        .set("state_dir", app.paths.state_dir.display().to_string())
+        .map_err(lua_error(plugin))?;
     if let Some(env) = env {
         table.set("env", env).map_err(lua_error(plugin))?;
         if let Some(def) = app.config.envs.get(env) {
@@ -39,6 +46,11 @@ pub fn plugin_context(
             table
                 .set("base_dir", base.display().to_string())
                 .map_err(lua_error(plugin))?;
+            if let Some(settings) = def.plugin_settings.get(plugin) {
+                table
+                    .set("settings", settings.clone())
+                    .map_err(lua_error(plugin))?;
+            }
         }
     }
     let store = lua
@@ -46,6 +58,13 @@ pub fn plugin_context(
         .map_err(lua_error(plugin))?;
     table.set("store", store).map_err(lua_error(plugin))?;
     Ok(table)
+}
+
+pub fn runner_for(app: &App, env: &EnvDef, def: &ProcessDef) -> String {
+    def.runner
+        .clone()
+        .or_else(|| env.runner.clone())
+        .unwrap_or_else(|| app.config.settings.runner.clone())
 }
 
 impl<'a> Runners<'a> {
@@ -65,13 +84,16 @@ impl<'a> Runners<'a> {
         runner.table.get(name).map_err(lua_error(&runner.plugin))
     }
 
-    fn context(&self, plugin: &str) -> Result<Table, PluginError> {
-        plugin_context(self.app, self.store, plugin, None)
+    fn context(&self, plugin: &str, env: Option<&str>) -> Result<Table, PluginError> {
+        plugin_context(self.app, self.store, plugin, env)
     }
 
     pub async fn start(&self, name: &str, proc: Table) -> Result<serde_json::Value, RunnerError> {
         let runner = self.find(name)?;
-        let ctx = self.context(&runner.plugin)?;
+        let env = proc
+            .get::<Option<String>>("env")
+            .map_err(lua_error(&runner.plugin))?;
+        let ctx = self.context(&runner.plugin, env.as_deref())?;
         let start = self.function(runner, "start")?;
         let handle: mlua::Value = call(&start, &runner.plugin, "start", (proc, ctx)).await?;
         let json = self
@@ -89,7 +111,7 @@ impl<'a> Runners<'a> {
         grace_secs: u64,
     ) -> Result<(), RunnerError> {
         let runner = self.find(name)?;
-        let ctx = self.context(&runner.plugin)?;
+        let ctx = self.context(&runner.plugin, None)?;
         let stop = self.function(runner, "stop")?;
         let handle = self.handle(runner, handle)?;
         call::<()>(&stop, &runner.plugin, "stop", (handle, grace_secs, ctx)).await?;
@@ -98,7 +120,7 @@ impl<'a> Runners<'a> {
 
     pub async fn alive(&self, name: &str, handle: &serde_json::Value) -> Result<bool, RunnerError> {
         let runner = self.find(name)?;
-        let ctx = self.context(&runner.plugin)?;
+        let ctx = self.context(&runner.plugin, None)?;
         let alive = self.function(runner, "alive")?;
         let handle = self.handle(runner, handle)?;
         Ok(call(&alive, &runner.plugin, "alive", (handle, ctx)).await?)

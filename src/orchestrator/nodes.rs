@@ -21,7 +21,7 @@ use crate::ready::wait_ready;
 use crate::state::{EnvState, NodeState, NodeStatus, StateError, StateStore};
 
 use super::containers::{Holding, prune_holders};
-use super::runner::{Runners, plugin_context};
+use super::runner::{Runners, plugin_context, runner_for};
 use super::types::{Failure, NodeReport, RunnerError};
 use super::vars::{self, Exports};
 
@@ -571,10 +571,7 @@ impl Run<'_> {
     }
 
     fn runner_for(&self, env: &EnvDef, def: &ProcessDef) -> String {
-        def.runner
-            .clone()
-            .or_else(|| env.runner.clone())
-            .unwrap_or_else(|| self.app.config.settings.runner.clone())
+        runner_for(self.app, env, def)
     }
 
     async fn live(

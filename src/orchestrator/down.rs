@@ -6,6 +6,7 @@ use crate::lua::{Phase, set_phase};
 use crate::state::{EnvState, FileLock, NodeState, NodeStatus, StateStore};
 
 use super::containers::{Holding, prune_holders};
+use super::hooks::{HookEvent, run_hooks};
 use super::runner::Runners;
 use super::types::{DownError, DownReport, KeptNode, NodeReport};
 
@@ -76,6 +77,7 @@ struct Downer<'a> {
     visiting: BTreeSet<String>,
     nodes: Vec<NodeReport>,
     kept: Vec<KeptNode>,
+    downed: Vec<String>,
 }
 
 enum Outcome {
@@ -108,6 +110,7 @@ impl Downer<'_> {
         self.stop_nodes(state).await?;
         self.release(env).await?;
         self.store.remove_env(env)?;
+        self.downed.push(env.to_string());
         Ok(())
     }
 
@@ -239,8 +242,12 @@ pub async fn down(app: &App, env: &str, force: bool) -> Result<DownReport, DownE
         visiting: BTreeSet::new(),
         nodes: Vec::new(),
         kept: Vec::new(),
+        downed: Vec::new(),
     };
     downer.down_env(env).await?;
+    for name in &downer.downed {
+        run_hooks(app, &store, HookEvent::AfterDown, name).await?;
+    }
     Ok(DownReport {
         env: env.to_string(),
         nodes: downer.nodes,
