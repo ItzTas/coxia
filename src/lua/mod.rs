@@ -1,0 +1,167 @@
+mod api_json;
+mod api_log;
+mod api_render;
+mod types;
+
+use std::cell::RefCell;
+
+use mlua::Lua;
+
+use crate::paths::Paths;
+
+pub use types::{LuaCtx, Phase};
+
+const API_VERSION: i64 = 1;
+
+pub fn new_runtime(paths: &Paths) -> mlua::Result<Lua> {
+    let lua = Lua::new();
+    let exe = std::env::current_exe().map_err(mlua::Error::external)?;
+    lua.set_app_data(LuaCtx {
+        exe,
+        state_dir: paths.state_dir.clone(),
+        allowed_roots: RefCell::new(vec![paths.config_dir.clone(), paths.state_dir.clone()]),
+    });
+    lua.set_app_data(Phase::Loading);
+
+    let config = paths.config_dir.display();
+    let package: mlua::Table = lua.globals().get("package")?;
+    package.set("path", format!("{config}/?.lua;{config}/?/init.lua"))?;
+
+    let coxia = lua.create_table()?;
+    coxia.set("API_VERSION", API_VERSION)?;
+    coxia.set("json", api_json::install(&lua)?)?;
+    coxia.set("log", api_log::install(&lua)?)?;
+    coxia.set("render", api_render::install(&lua)?)?;
+    lua.globals().set("coxia", coxia)?;
+    Ok(lua)
+}
+
+pub fn set_phase(lua: &Lua, phase: Phase) {
+    lua.set_app_data(phase);
+}
+
+pub fn require_running(lua: &Lua, what: &str) -> mlua::Result<()> {
+    if lua.app_data_ref::<Phase>().as_deref() == Some(&Phase::Running) {
+        return Ok(());
+    }
+    Err(mlua::Error::external(format!(
+        "coxia.{what} isn't available while the configuration or a plugin is loading"
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runtime() -> (Lua, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: dir.path().to_path_buf(),
+            config_dir: dir.path().join("config"),
+            state_dir: dir.path().join("state"),
+        };
+        std::fs::create_dir_all(&paths.config_dir).unwrap();
+        (new_runtime(&paths).unwrap(), dir)
+    }
+
+    #[test]
+    fn json_round_trips_nested_tables() {
+        let (lua, _dir) = runtime();
+        let out: String = lua
+            .load(
+                r#"return coxia.json.encode(coxia.json.decode('{"a":[1,2,{"b":"x"}],"c":true}'))"#,
+            )
+            .eval()
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"a": [1, 2, {"b": "x"}], "c": true})
+        );
+    }
+
+    #[test]
+    fn json_decode_keeps_empty_arrays_as_arrays() {
+        let (lua, _dir) = runtime();
+        let out: String = lua
+            .load(r#"return coxia.json.encode(coxia.json.decode('{"a":[]}'))"#)
+            .eval()
+            .unwrap();
+        assert_eq!(out, r#"{"a":[]}"#);
+    }
+
+    #[test]
+    fn json_decode_null_is_nil() {
+        let (lua, _dir) = runtime();
+        let is_nil: bool = lua
+            .load(r#"return coxia.json.decode("null") == nil"#)
+            .eval()
+            .unwrap();
+        assert!(is_nil);
+    }
+
+    #[test]
+    fn require_running_fails_while_loading() {
+        let (lua, _dir) = runtime();
+        let err = require_running(&lua, "exec").unwrap_err();
+        assert!(
+            err.to_string().contains(
+                "coxia.exec isn't available while the configuration or a plugin is loading"
+            )
+        );
+    }
+
+    #[test]
+    fn require_running_passes_once_running() {
+        let (lua, _dir) = runtime();
+        set_phase(&lua, Phase::Running);
+        assert!(require_running(&lua, "exec").is_ok());
+    }
+
+    #[test]
+    fn render_returns_template_string() {
+        let (lua, dir) = runtime();
+        let template = dir.path().join("t.lua");
+        std::fs::write(&template, r#"return "hi " .. who"#).unwrap();
+        lua.globals()
+            .set("template", template.display().to_string())
+            .unwrap();
+        let out: String = lua
+            .load(r#"return coxia.render(template, { who = "x" })"#)
+            .eval()
+            .unwrap();
+        assert_eq!(out, "hi x");
+    }
+
+    #[test]
+    fn render_rejects_non_string_result() {
+        let (lua, dir) = runtime();
+        let template = dir.path().join("bad.lua");
+        std::fs::write(&template, "return 1").unwrap();
+        lua.globals()
+            .set("template", template.display().to_string())
+            .unwrap();
+        let err = lua
+            .load(r#"return coxia.render(template, {})"#)
+            .eval::<String>()
+            .unwrap_err();
+        assert!(err.to_string().contains("must return a string"));
+    }
+
+    #[test]
+    fn require_finds_modules_in_config_dir() {
+        let (lua, dir) = runtime();
+        std::fs::write(dir.path().join("config/mod_a.lua"), "return { v = 7 }").unwrap();
+        let value: i64 = lua.load(r#"return require("mod_a").v"#).eval().unwrap();
+        assert_eq!(value, 7);
+    }
+
+    #[test]
+    fn exposes_api_version_and_allowed_roots() {
+        let (lua, _dir) = runtime();
+        let version: i64 = lua.load("return coxia.API_VERSION").eval().unwrap();
+        assert_eq!(version, 1);
+        let ctx = lua.app_data_ref::<LuaCtx>().unwrap();
+        assert_eq!(ctx.allowed_roots.borrow().len(), 2);
+    }
+}

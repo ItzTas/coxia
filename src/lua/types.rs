@@ -1,0 +1,15 @@
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Loading,
+    Running,
+}
+
+#[derive(Debug)]
+pub struct LuaCtx {
+    pub exe: PathBuf,
+    pub state_dir: PathBuf,
+    pub allowed_roots: RefCell<Vec<PathBuf>>,
+}
