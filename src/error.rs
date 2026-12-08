@@ -3,6 +3,8 @@
 pub enum Error {
     #[error("usage: {0}")]
     Usage(String),
+    #[error("{0} hook(s) failed")]
+    Hooks(usize),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -84,7 +86,7 @@ impl Error {
     pub fn exit_code(&self) -> i32 {
         match self {
             Error::Usage(_) => 2,
-            Error::Io(_) => 1,
+            Error::Io(_) | Error::Hooks(_) => 1,
             Error::Paths(_) => 2,
             Error::Schema(_) => 2,
             Error::Proc(_) => 1,

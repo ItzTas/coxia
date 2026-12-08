@@ -4,6 +4,7 @@ use clap::Args;
 
 use crate::app::{App, UntrustedMode};
 use crate::cli::AppArgs;
+use crate::cli::commands::up_cmd::hook_result;
 use crate::error::Error;
 use crate::orchestrator::down;
 use crate::select::{require_known, resolve_env};
@@ -37,7 +38,7 @@ pub async fn down_cmd(_app_args: &AppArgs, args: DownArgs) -> Result<(), Error> 
             "summary": [],
         });
         println!("{document}");
-        return Ok(());
+        return hook_result(&report.hook_failures);
     }
     for node in &report.nodes {
         println!("✓ {}  stopped", node.name);
@@ -45,5 +46,5 @@ pub async fn down_cmd(_app_args: &AppArgs, args: DownArgs) -> Result<(), Error> 
     for node in &report.kept {
         println!("✓ {}  kept ({})", node.name, node.reason());
     }
-    Ok(())
+    hook_result(&report.hook_failures)
 }

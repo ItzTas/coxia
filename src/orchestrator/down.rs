@@ -6,7 +6,7 @@ use crate::lua::{Phase, set_phase};
 use crate::state::{EnvState, FileLock, NodeState, NodeStatus, StateStore};
 
 use super::containers::{Holding, prune_holders};
-use super::hooks::{HookEvent, run_hooks};
+use super::hooks::{HookEvent, run_after_hooks};
 use super::runner::Runners;
 use super::types::{DownError, DownReport, KeptNode, NodeReport};
 
@@ -245,12 +245,11 @@ pub async fn down(app: &App, env: &str, force: bool) -> Result<DownReport, DownE
         downed: Vec::new(),
     };
     downer.down_env(env).await?;
-    for name in &downer.downed {
-        run_hooks(app, &store, HookEvent::AfterDown, name).await?;
-    }
+    let hook_failures = run_after_hooks(app, &store, HookEvent::AfterDown, &downer.downed).await;
     Ok(DownReport {
         env: env.to_string(),
         nodes: downer.nodes,
         kept: downer.kept,
+        hook_failures,
     })
 }

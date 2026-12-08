@@ -9,7 +9,7 @@ mod up;
 mod vars;
 
 pub use down::down;
-pub use hooks::{HookEvent, run_hooks};
+pub use hooks::{HookEvent, run_after_hooks, run_hooks};
 pub use runner::{Runners, plugin_context};
 pub use status::status;
 pub use types::{

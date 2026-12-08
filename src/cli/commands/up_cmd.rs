@@ -37,6 +37,16 @@ fn print_report(report: &UpReport) {
     println!("logs:  coxia logs [{}] -f", names.join("|"));
 }
 
+pub fn hook_result(failures: &[String]) -> Result<(), Error> {
+    for failure in failures {
+        eprintln!("coxia: {failure}");
+    }
+    match failures.len() {
+        0 => Ok(()),
+        count => Err(Error::Hooks(count)),
+    }
+}
+
 pub async fn up_cmd(_app_args: &AppArgs, args: UpArgs) -> Result<(), Error> {
     let cwd = std::env::current_dir()?;
     let app = App::load(cwd, UntrustedMode::Refuse).await?;
@@ -51,8 +61,8 @@ pub async fn up_cmd(_app_args: &AppArgs, args: UpArgs) -> Result<(), Error> {
             "summary": report.summary,
         });
         println!("{document}");
-        return Ok(());
+        return hook_result(&report.hook_failures);
     }
     print_report(&report);
-    Ok(())
+    hook_result(&report.hook_failures)
 }

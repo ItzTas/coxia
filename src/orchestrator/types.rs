@@ -24,6 +24,8 @@ pub struct UpReport {
     pub env: String,
     pub nodes: Vec<NodeReport>,
     pub summary: Vec<String>,
+    #[serde(skip)]
+    pub hook_failures: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -49,6 +51,8 @@ pub struct DownReport {
     pub env: String,
     pub nodes: Vec<NodeReport>,
     pub kept: Vec<KeptNode>,
+    #[serde(skip)]
+    pub hook_failures: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
