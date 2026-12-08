@@ -27,14 +27,18 @@ impl Sandbox {
     }
 
     pub fn coxia_in(&self, cwd: &Path, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_coxia"))
+        self.coxia_command(cwd, args).output().expect("run coxia")
+    }
+
+    pub fn coxia_command(&self, cwd: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_coxia"));
+        command
             .args(args)
             .current_dir(cwd)
             .env("HOME", self.dir.path())
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
-            .env("XDG_STATE_HOME", self.dir.path().join("state"))
-            .output()
-            .expect("run coxia")
+            .env("XDG_STATE_HOME", self.dir.path().join("state"));
+        command
     }
 }
 

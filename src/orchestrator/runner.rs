@@ -1,0 +1,109 @@
+use mlua::{LuaSerdeExt, Table};
+
+use crate::app::App;
+use crate::lua::LuaCtx;
+use crate::plugins::{PluginError, RunnerImpl, call};
+use crate::state::StateStore;
+
+use super::types::RunnerError;
+
+pub struct Runners<'a> {
+    app: &'a App,
+    store: &'a StateStore,
+}
+
+fn lua_error(plugin: &str) -> impl FnOnce(mlua::Error) -> PluginError {
+    let plugin = plugin.to_string();
+    |source| PluginError::Lua { plugin, source }
+}
+
+pub fn plugin_context(
+    app: &App,
+    store: &StateStore,
+    plugin: &str,
+    env: Option<&str>,
+) -> Result<Table, PluginError> {
+    let lua = &app.lua;
+    let exe = lua
+        .app_data_ref::<LuaCtx>()
+        .map(|ctx| ctx.exe.display().to_string())
+        .unwrap_or_default();
+    let table = lua.create_table().map_err(lua_error(plugin))?;
+    table.set("exe", exe).map_err(lua_error(plugin))?;
+    if let Some(env) = env {
+        table.set("env", env).map_err(lua_error(plugin))?;
+    }
+    let store = lua
+        .create_userdata(store.plugin_store(plugin))
+        .map_err(lua_error(plugin))?;
+    table.set("store", store).map_err(lua_error(plugin))?;
+    Ok(table)
+}
+
+impl<'a> Runners<'a> {
+    pub fn new(app: &'a App, store: &'a StateStore) -> Runners<'a> {
+        Runners { app, store }
+    }
+
+    fn find(&self, name: &str) -> Result<&'a RunnerImpl, RunnerError> {
+        self.app
+            .registry
+            .runners
+            .get(name)
+            .ok_or_else(|| RunnerError::Unknown(name.to_string()))
+    }
+
+    fn function(&self, runner: &RunnerImpl, name: &str) -> Result<mlua::Function, PluginError> {
+        runner.table.get(name).map_err(lua_error(&runner.plugin))
+    }
+
+    fn context(&self, plugin: &str) -> Result<Table, PluginError> {
+        plugin_context(self.app, self.store, plugin, None)
+    }
+
+    pub async fn start(&self, name: &str, proc: Table) -> Result<serde_json::Value, RunnerError> {
+        let runner = self.find(name)?;
+        let ctx = self.context(&runner.plugin)?;
+        let start = self.function(runner, "start")?;
+        let handle: mlua::Value = call(&start, &runner.plugin, "start", (proc, ctx)).await?;
+        let json = self
+            .app
+            .lua
+            .from_value(handle)
+            .map_err(lua_error(&runner.plugin))?;
+        Ok(json)
+    }
+
+    pub async fn stop(
+        &self,
+        name: &str,
+        handle: &serde_json::Value,
+        grace_secs: u64,
+    ) -> Result<(), RunnerError> {
+        let runner = self.find(name)?;
+        let ctx = self.context(&runner.plugin)?;
+        let stop = self.function(runner, "stop")?;
+        let handle = self.handle(runner, handle)?;
+        call::<()>(&stop, &runner.plugin, "stop", (handle, grace_secs, ctx)).await?;
+        Ok(())
+    }
+
+    pub async fn alive(&self, name: &str, handle: &serde_json::Value) -> Result<bool, RunnerError> {
+        let runner = self.find(name)?;
+        let ctx = self.context(&runner.plugin)?;
+        let alive = self.function(runner, "alive")?;
+        let handle = self.handle(runner, handle)?;
+        Ok(call(&alive, &runner.plugin, "alive", (handle, ctx)).await?)
+    }
+
+    fn handle(
+        &self,
+        runner: &RunnerImpl,
+        handle: &serde_json::Value,
+    ) -> Result<mlua::Value, PluginError> {
+        self.app
+            .lua
+            .to_value(handle)
+            .map_err(lua_error(&runner.plugin))
+    }
+}

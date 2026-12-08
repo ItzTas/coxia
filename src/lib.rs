@@ -6,6 +6,7 @@ pub mod error;
 pub mod graph;
 pub mod logpipe;
 pub mod lua;
+pub mod orchestrator;
 pub mod paths;
 pub mod plugins;
 pub mod ready;

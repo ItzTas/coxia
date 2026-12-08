@@ -27,7 +27,7 @@ fn kind_function(kind: &KindImpl, name: &str) -> Result<Option<Function>, Plugin
         })
 }
 
-fn used_owner(contribution: &Table) -> Option<String> {
+pub(crate) fn used_owner(contribution: &Table) -> Option<String> {
     contribution.get::<Option<String>>(USE_KEY).ok().flatten()
 }
 

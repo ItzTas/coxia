@@ -1,0 +1,196 @@
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::envfile::EnvFileError;
+use crate::graph::GraphError;
+use crate::plugins::PluginError;
+use crate::ready::{ReadyError, log_tail};
+use crate::state::{NodeStatus, StateError};
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NodeReport {
+    #[serde(skip)]
+    pub name: String,
+    pub id: String,
+    pub status: NodeStatus,
+    pub runner: Option<String>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UpReport {
+    pub env: String,
+    pub nodes: Vec<NodeReport>,
+    pub summary: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DownReport {
+    pub env: String,
+    pub nodes: Vec<NodeReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StatusNode {
+    #[serde(skip)]
+    pub name: String,
+    pub id: String,
+    pub status: NodeStatus,
+    pub runner: Option<String>,
+    pub url: Option<String>,
+    pub alive: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EnvStatus {
+    pub env: String,
+    pub nodes: Vec<StatusNode>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RunnerError {
+    #[error("unknown runner `{0}`")]
+    Unknown(String),
+    #[error(transparent)]
+    Plugin(#[from] PluginError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum VarsError {
+    #[error("env `{env}`: vars of `{process}`: {source}")]
+    Lua {
+        env: String,
+        process: String,
+        source: mlua::Error,
+    },
+    #[error("env `{env}`: vars of `{process}`: `{key}` is not a string, number or boolean")]
+    BadValue {
+        env: String,
+        process: String,
+        key: String,
+    },
+}
+
+fn log_tail_of(log: &Path) -> Vec<String> {
+    log_tail(log, 10)
+}
+
+fn format_tail(tail: &[String]) -> String {
+    if tail.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<String> = tail.iter().map(|line| format!("  {line}")).collect();
+    format!("\nlast log lines:\n{}", lines.join("\n"))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum UpError {
+    #[error(transparent)]
+    Graph(Box<GraphError>),
+    #[error(transparent)]
+    State(#[from] StateError),
+    #[error(transparent)]
+    Plugin(#[from] PluginError),
+    #[error(transparent)]
+    Runner(#[from] RunnerError),
+    #[error("{0}")]
+    Signal(#[source] std::io::Error),
+    #[error("{node} failed: {reason}{}", format_tail(.log_tail))]
+    NodeFailed {
+        node: String,
+        reason: String,
+        log_tail: Vec<String>,
+    },
+    #[error("interrupted; run `coxia down {env}` to stop what started")]
+    Interrupted { env: String },
+}
+
+impl From<GraphError> for UpError {
+    fn from(err: GraphError) -> UpError {
+        UpError::Graph(Box::new(err))
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DownError {
+    #[error("env `{env}` is held by {}; stop them first or use --force", .holders.join(", "))]
+    HeldBy { env: String, holders: Vec<String> },
+    #[error("env `{env}`: the state keeps changing, try again")]
+    Busy { env: String },
+    #[error(transparent)]
+    State(#[from] StateError),
+    #[error(transparent)]
+    Plugin(#[from] PluginError),
+    #[error(transparent)]
+    Runner(#[from] RunnerError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StatusError {
+    #[error(transparent)]
+    State(#[from] StateError),
+    #[error(transparent)]
+    Plugin(#[from] PluginError),
+    #[error(transparent)]
+    Runner(#[from] RunnerError),
+}
+
+#[derive(Debug)]
+pub(super) enum Failure {
+    Cancelled,
+    Node {
+        reason: String,
+        log_tail: Vec<String>,
+    },
+}
+
+impl Failure {
+    pub(super) fn with_tail(self, log: &Path) -> Failure {
+        match self {
+            Failure::Node { reason, log_tail } if log_tail.is_empty() => Failure::Node {
+                reason,
+                log_tail: log_tail_of(log),
+            },
+            other => other,
+        }
+    }
+
+    pub(super) fn node(reason: impl ToString) -> Failure {
+        Failure::Node {
+            reason: reason.to_string(),
+            log_tail: Vec::new(),
+        }
+    }
+}
+
+macro_rules! failure_from {
+    ($($error:ty),*) => {$(
+        impl From<$error> for Failure {
+            fn from(err: $error) -> Failure {
+                Failure::node(err)
+            }
+        }
+    )*};
+}
+
+failure_from!(
+    StateError,
+    PluginError,
+    RunnerError,
+    VarsError,
+    EnvFileError,
+    mlua::Error,
+    std::io::Error
+);
+
+impl From<ReadyError> for Failure {
+    fn from(err: ReadyError) -> Failure {
+        match err {
+            ReadyError::Exited { .. } => Failure::node("the process exited before it was ready"),
+            ReadyError::Timeout { after, .. } => {
+                Failure::node(format!("not ready after {after:?}"))
+            }
+        }
+    }
+}

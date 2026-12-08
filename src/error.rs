@@ -27,6 +27,35 @@ pub enum Error {
     EnvFile(#[from] crate::envfile::EnvFileError),
     #[error(transparent)]
     Graph(Box<crate::graph::GraphError>),
+    #[error(transparent)]
+    Up(Box<crate::orchestrator::UpError>),
+    #[error(transparent)]
+    Down(Box<crate::orchestrator::DownError>),
+    #[error(transparent)]
+    Status(Box<crate::orchestrator::StatusError>),
+}
+
+macro_rules! boxed_from {
+    ($($error:ty => $variant:ident),*) => {$(
+        impl From<$error> for Error {
+            fn from(err: $error) -> Error {
+                Error::$variant(Box::new(err))
+            }
+        }
+    )*};
+}
+
+boxed_from!(
+    crate::orchestrator::UpError => Up,
+    crate::orchestrator::DownError => Down,
+    crate::orchestrator::StatusError => Status
+);
+
+fn graph_exit_code(err: &crate::graph::GraphError) -> i32 {
+    match err {
+        crate::graph::GraphError::Plugin(crate::plugins::PluginError::Call { .. }) => 1,
+        _ => 2,
+    }
 }
 
 impl From<crate::graph::GraphError> for Error {
@@ -53,10 +82,12 @@ impl Error {
             Error::Ready(_) => 1,
             Error::EnvFile(crate::envfile::EnvFileError::Tracked { .. }) => 2,
             Error::EnvFile(_) => 1,
-            Error::Graph(err) => match **err {
-                crate::graph::GraphError::Plugin(crate::plugins::PluginError::Call { .. }) => 1,
-                _ => 2,
+            Error::Graph(err) => graph_exit_code(err),
+            Error::Up(err) => match &**err {
+                crate::orchestrator::UpError::Graph(err) => graph_exit_code(err),
+                _ => 1,
             },
+            Error::Down(_) | Error::Status(_) => 1,
         }
     }
 }

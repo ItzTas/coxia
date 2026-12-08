@@ -14,6 +14,17 @@ pub enum NodeStatus {
     Failed,
 }
 
+impl NodeStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            NodeStatus::Starting => "starting",
+            NodeStatus::Ready => "ready",
+            NodeStatus::Stopped => "stopped",
+            NodeStatus::Failed => "failed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeState {
     pub id: String,
