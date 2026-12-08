@@ -1,7 +1,9 @@
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::state::create_private_dir;
 
 fn unix_millis() -> u128 {
     SystemTime::now()
@@ -38,7 +40,7 @@ pub fn copy<R: BufRead, L: Write, T: Write>(
 
 pub fn run(path: &Path, tee: bool) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        create_private_dir(parent)?;
     }
     let mut log = OpenOptions::new().create(true).append(true).open(path)?;
     let stdout = tee.then(io::stdout);

@@ -55,7 +55,7 @@ coxia down
 | Per-repository config | `.coxia.lua`, found by walking up from the current directory |
 | State | `$XDG_STATE_HOME/coxia` (default `~/.local/state/coxia`) |
 
-The state directory holds `envs/<env>.json` (what is running), `shared.json`, `trust.json`, `plugins/<name>.json` (each plugin's private store), `compose/<project>.json` (generated compose files), `logs/<env>/<process>.log`, `tmux/` (short-lived start files of the tmux runner) and `locks/`. `HOME` must be set.
+The state directory holds `envs/<env>.json` (what is running), `shared.json`, `trust.json`, `plugins/<name>.json` (each plugin's private store), `compose/<project>.json` (generated compose files), `logs/<env>/<process>.log`, `tmux/` (short-lived start files of the tmux runner) and `locks/`. Coxia creates the directory and its folders with mode 0700, because logs can hold credentials. `HOME` must be set.
 
 Compose project names are `<prefix>-shared` for shared services and `<prefix>-<env>` for the rest, where dots and colons in the env name become dashes. The prefix is `coxia` unless the environment variable `COXIA_COMPOSE_PREFIX` says otherwise. It mainly lets tests run side by side without touching real containers.
 

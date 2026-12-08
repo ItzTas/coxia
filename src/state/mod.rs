@@ -3,7 +3,7 @@ mod types;
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use mlua::{Lua, LuaSerdeExt, UserData, UserDataMethods, Value};
@@ -18,6 +18,7 @@ pub use types::{
 };
 
 const FILE_MODE: u32 = 0o600;
+const DIR_MODE: u32 = 0o700;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
@@ -69,6 +70,13 @@ pub(crate) fn read_json<T: DeserializeOwned>(file: &Path) -> Result<Option<T>, S
         })
 }
 
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(DIR_MODE)
+        .create(dir)
+}
+
 pub(crate) fn write_json(file: &Path, value: &impl Serialize) -> Result<(), StateError> {
     let text = serde_json::to_string_pretty(value).map_err(|source| StateError::Json {
         file: file.to_path_buf(),
@@ -76,7 +84,7 @@ pub(crate) fn write_json(file: &Path, value: &impl Serialize) -> Result<(), Stat
     })?;
     let io = io_error(file);
     let parent = file.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent).map_err(io_error(file))?;
+    create_private_dir(parent).map_err(io_error(file))?;
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let temp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
     let mut handle = std::fs::OpenOptions::new()

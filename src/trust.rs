@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::paths::Paths;
+use crate::state::create_private_dir;
 
 const TRUST_FILE: &str = "trust.json";
 const TRUST_VERSION: u32 = 1;
@@ -109,7 +110,7 @@ impl TrustStore {
             source,
         })?;
         if let Some(parent) = self.file.parent() {
-            std::fs::create_dir_all(parent).map_err(io)?;
+            create_private_dir(parent).map_err(io)?;
         }
         let temp = self.file.with_extension("json.tmp");
         std::fs::write(&temp, text).map_err(io)?;

@@ -18,7 +18,7 @@ use crate::envfile::write_env_files;
 use crate::graph::{NodeId, kind_function, used_owner};
 use crate::plugins::{KindImpl, PluginError, call};
 use crate::ready::wait_ready;
-use crate::state::{EnvState, NodeState, NodeStatus, StateError, StateStore};
+use crate::state::{EnvState, NodeState, NodeStatus, StateError, StateStore, create_private_dir};
 
 use super::containers::{Holding, prune_holders};
 use super::runner::{Runners, plugin_context, runner_for};
@@ -58,7 +58,7 @@ fn service_report(name: &str) -> NodeReport {
 
 fn rotate_log(log: &Path) -> std::io::Result<()> {
     if let Some(parent) = log.parent() {
-        std::fs::create_dir_all(parent)?;
+        create_private_dir(parent)?;
     }
     let mut previous = log.as_os_str().to_owned();
     previous.push(".1");

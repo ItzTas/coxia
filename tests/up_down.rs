@@ -254,6 +254,29 @@ fn lua_print_goes_to_stderr_and_leaves_up_json_parseable() {
 }
 
 #[test]
+fn the_first_up_creates_state_folders_only_the_user_can_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    single(&sandbox);
+    let out = sandbox.coxia(&["up", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let mut pending = vec![state_dir(&sandbox)];
+    let mut seen = Vec::new();
+    while let Some(dir) = pending.pop() {
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        seen.push((dir.clone(), mode));
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            if entry.file_type().unwrap().is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+    assert!(seen.len() > 2, "{seen:?}");
+    assert!(seen.iter().all(|(_, mode)| *mode == 0o700), "{seen:?}");
+}
+
+#[test]
 fn up_keeps_the_previous_log_as_dot_one() {
     let sandbox = Sandbox::new();
     let _cleanup = Cleanup(&sandbox);

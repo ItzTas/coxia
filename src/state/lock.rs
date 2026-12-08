@@ -3,7 +3,7 @@ use std::path::Path;
 
 use rustix::fs::{FlockOperation, flock};
 
-use super::StateError;
+use super::{StateError, create_private_dir};
 
 #[derive(Debug)]
 pub struct FileLock {
@@ -17,7 +17,7 @@ impl FileLock {
             source,
         };
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(io)?;
+            create_private_dir(parent).map_err(io)?;
         }
         let file = File::options()
             .create(true)
