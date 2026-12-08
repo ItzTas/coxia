@@ -71,7 +71,7 @@ If an `after_up` hook fails, the document is still printed and the exit code is 
 }
 ```
 
-`alive` is true or false for processes and containers, and `null` for a service kind that has no container. A node recorded as `ready` or `starting` whose process or container is gone is reported as `stopped`. With an env argument that has no recorded state, the env appears with `"nodes": []`.
+`alive` is true or false for processes and containers. It is `null` for a service kind that has no container, and for a process whose runner comes from a plugin that is no longer loaded. Such a process keeps its recorded status. A node recorded as `ready` or `starting` whose process or container is gone is reported as `stopped`. With an env argument that has no recorded state, the env appears with `"nodes": []`.
 
 ## coxia list
 

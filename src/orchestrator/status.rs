@@ -33,7 +33,7 @@ async fn env_status(
             Some(_) if node.handle.is_null() => Some(false),
             Some(runner) => match runners.alive(runner, &node.handle).await {
                 Ok(alive) => Some(alive),
-                Err(RunnerError::Unknown(_)) => Some(false),
+                Err(RunnerError::Unknown(_)) => None,
                 Err(err) => return Err(err.into()),
             },
         };

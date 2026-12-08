@@ -532,6 +532,31 @@ fn stale_state_is_restarted() {
     assert_eq!(doc["envs"][0]["nodes"][0]["alive"], true);
 }
 
+#[test]
+fn a_node_whose_runner_is_gone_keeps_its_status_with_alive_unknown() {
+    let sandbox = Sandbox::new();
+    single(&sandbox);
+    let envs = state_dir(&sandbox).join("envs");
+    std::fs::create_dir_all(&envs).unwrap();
+    let state = serde_json::json!({
+        "version": 1, "name": "e",
+        "snapshot": { "processes": {}, "settings": {} },
+        "nodes": { "p": {
+            "id": "process:p@e", "status": "ready", "runner": "ghost",
+            "handle": { "pgid": 2147483000, "start_ticks": 1 }, "url": null, "log": null,
+            "stop_grace_secs": 1, "started_at_ms": 0, "start_order": 1
+        } },
+        "held_by": [], "holds": [], "started_for": null
+    });
+    std::fs::write(envs.join("e.json"), state.to_string()).unwrap();
+
+    let out = sandbox.coxia(&["status", "e", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["envs"][0]["nodes"][0]["status"], "ready", "{doc}");
+    assert_eq!(doc["envs"][0]["nodes"][0]["alive"], serde_json::Value::Null);
+}
+
 fn two_envs(sandbox: &Sandbox) {
     sandbox.write_config(&format!(
         r#"
