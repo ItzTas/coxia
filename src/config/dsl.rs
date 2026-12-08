@@ -53,8 +53,14 @@ impl Declarations {
         self.0.borrow_mut().current = file.to_path_buf();
     }
 
-    fn current(&self) -> PathBuf {
-        self.0.borrow().current.clone()
+    fn origin(&self, lua: &Lua) -> PathBuf {
+        let from_chunk = lua
+            .inspect_stack(1, |debug| {
+                let source = debug.source().source?;
+                source.strip_prefix('@').map(PathBuf::from)
+            })
+            .flatten();
+        from_chunk.unwrap_or_else(|| self.0.borrow().current.clone())
     }
 }
 
@@ -64,8 +70,8 @@ fn named_declarer(lua: &Lua, sink: &Declarations, pick: Pick) -> mlua::Result<Fu
     let sink = sink.clone();
     lua.create_function(move |lua, name: String| {
         let sink = sink.clone();
-        lua.create_function(move |_, table: Table| {
-            let origin = sink.current();
+        lua.create_function(move |lua, table: Table| {
+            let origin = sink.origin(lua);
             let decl = RawDecl {
                 name: name.clone(),
                 origin,
@@ -81,10 +87,10 @@ fn hook_declarer(lua: &Lua, sink: &Declarations) -> mlua::Result<Function> {
     let sink = sink.clone();
     lua.create_function(move |lua, event: String| {
         let sink = sink.clone();
-        lua.create_function(move |_, function: Function| {
+        lua.create_function(move |lua, function: Function| {
             let hook = RawHook {
                 event: event.clone(),
-                origin: sink.current(),
+                origin: sink.origin(lua),
                 function,
             };
             sink.0.borrow_mut().hooks.push(hook);
@@ -109,8 +115,8 @@ fn install_globals(lua: &Lua, sink: &Declarations) -> mlua::Result<()> {
     let settings_sink = sink.clone();
     globals.set(
         "settings",
-        lua.create_function(move |_, table: Table| {
-            let origin = settings_sink.current();
+        lua.create_function(move |lua, table: Table| {
+            let origin = settings_sink.origin(lua);
             settings_sink.0.borrow_mut().settings.push((origin, table));
             Ok(())
         })?,
@@ -118,8 +124,8 @@ fn install_globals(lua: &Lua, sink: &Declarations) -> mlua::Result<()> {
     let include_sink = sink.clone();
     globals.set(
         "include",
-        lua.create_function(move |_, paths: Vec<String>| {
-            let origin = include_sink.current();
+        lua.create_function(move |lua, paths: Vec<String>| {
+            let origin = include_sink.origin(lua);
             let mut raw = include_sink.0.borrow_mut();
             raw.includes
                 .extend(paths.into_iter().map(|path| (origin.clone(), path)));

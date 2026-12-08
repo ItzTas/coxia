@@ -628,6 +628,35 @@ fn build_hooks(raw: Vec<super::dsl::RawHook>) -> Result<Vec<HookImpl>, ConfigErr
     Ok(hooks)
 }
 
+fn check_namespaces(
+    registry: &PluginRegistry,
+    services: &[RawDecl],
+    envs: &[RawDecl],
+) -> Result<(), ConfigError> {
+    for service in services {
+        let clash = |what: &str, first: PathBuf| ConfigError::Duplicate {
+            what: what.to_string(),
+            name: service.name.clone(),
+            first,
+            second: service.origin.clone(),
+        };
+        if let Some(env) = envs.iter().find(|env| env.name == service.name) {
+            return Err(clash("env and service", env.origin.clone()));
+        }
+        if ENV_KEYS.contains(&service.name.as_str()) {
+            return Err(clash(
+                "env key and service",
+                PathBuf::from("<built-in env keys>"),
+            ));
+        }
+        if registry.env_settings.contains_key(&service.name) {
+            let first = PathBuf::from(format!("<plugin {}>", service.name));
+            return Err(clash("plugin env settings and service", first));
+        }
+    }
+    Ok(())
+}
+
 pub fn build_config(
     decls: Declarations,
     registry: &PluginRegistry,
@@ -639,6 +668,7 @@ pub fn build_config(
         services.insert(name.to_string(), build_service(registry, decl)?);
     }
     let env_decls = index("env", &raw.envs)?;
+    check_namespaces(registry, &raw.services, &raw.envs)?;
     let env_names: BTreeSet<String> = env_decls.keys().map(|name| name.to_string()).collect();
     let ctx = Ctx {
         registry,
@@ -1039,5 +1069,57 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("init.lua"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn env_and_service_share_no_name() {
+        let text = failure(r#"service "x" { kind = "plain" } env "x" {}"#).await;
+        assert!(text.contains("env and service `x`"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn service_cannot_be_named_like_an_env_key() {
+        let text = failure(r#"service "logs" { kind = "plain" }"#).await;
+        assert!(text.contains("service `logs`"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn service_cannot_be_named_like_a_plugin_with_env_settings() {
+        let text = failure(r#"service "tmux" { kind = "plain" }"#).await;
+        assert!(text.contains("service `tmux`"), "{text}");
+        assert!(text.contains("<plugin tmux>"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn required_files_are_the_origin_of_their_declarations() {
+        let fixture = Fixture::new().await;
+        let envs = fixture.dir.path().join("repo/envs");
+        std::fs::create_dir_all(&envs).unwrap();
+        std::fs::write(
+            envs.join("x.lua"),
+            r#"env "x" { processes = { p = { path = "rel", run = "r" } } }
+            env "dup" {}"#,
+        )
+        .unwrap();
+        let pattern = format!("{}/repo/envs/?.lua;", fixture.dir.path().display());
+        let init = format!(
+            r#"package.path = "{pattern}" .. package.path
+            require "x"
+            env "dup" {{}}"#
+        );
+        let err = fixture.build_one(&init).await.unwrap_err().to_string();
+        assert!(err.contains("envs/x.lua"), "{err}");
+        assert!(err.contains("init.lua"), "{err}");
+
+        let sink = Declarations::new();
+        let init = fixture.dir.path().join("repo/init2.lua");
+        std::fs::write(
+            &init,
+            format!(r#"package.path = "{pattern}" .. package.path package.loaded.x = nil require "x" env "dup2" {{}}"#),
+        )
+        .unwrap();
+        evaluate_file(&fixture.lua, &init, &sink).await.unwrap();
+        let config = build_config(sink, &fixture.registry, &fixture.paths).unwrap();
+        assert_eq!(config.envs["x"].processes["p"].path, envs.join("rel"));
     }
 }
