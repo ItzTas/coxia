@@ -206,6 +206,29 @@ impl Drop for Stack {
     }
 }
 
+fn in_terminal(command: &Command) -> Command {
+    let line = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|arg| format!("'{}'", arg.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut wrapped = Command::new("script");
+    wrapped
+        .args(["-q", "-e", "-c", &line, "/dev/null"])
+        .env("SHELL", "/bin/sh")
+        .stdin(Stdio::null());
+    for (key, value) in command.get_envs() {
+        match value {
+            Some(value) => wrapped.env(key, value),
+            None => wrapped.env_remove(key),
+        };
+    }
+    if let Some(dir) = command.get_current_dir() {
+        wrapped.current_dir(dir);
+    }
+    wrapped
+}
+
 fn first_line(child: &mut Child) -> String {
     let stdout = child.stdout.take().expect("stdout is piped");
     let (sender, receiver) = mpsc::channel();
@@ -435,4 +458,19 @@ fn logs_follow_exits_on_sigterm_and_sighup_and_stops_compose() {
         assert!(status.success(), "{signal:?}: {status}");
         assert_eq!(compose_children(&own), Vec::<String>::new(), "{signal:?}");
     }
+}
+
+#[test]
+fn up_in_a_terminal_says_when_a_container_starts() {
+    let mut stack = Stack::new(&["e"]);
+    stack.plugin(FAKE_PLUGIN);
+    stack.fake_docker("#!/bin/sh\nexit 0\n");
+    stack.sandbox.write_config(OWNED);
+    let out = in_terminal(&stack.command(&["up", "e"])).output().unwrap();
+    let text = stdout(&out);
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("svc: starting container (first run pulls the image)"),
+        "{text}"
+    );
 }

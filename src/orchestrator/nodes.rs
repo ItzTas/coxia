@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -317,6 +318,12 @@ impl Run<'_> {
         self.record_service(&def.name, records, |node| node.handle = handle.clone())?;
         if container.shared {
             self.hold(&container.service, records).await?;
+        }
+        if std::io::stderr().is_terminal() {
+            eprintln!(
+                "{}: starting container (first run pulls the image)",
+                container.service
+            );
         }
         compose(&project, &["up", "-d", &container.service]).await?;
         Ok(container)
