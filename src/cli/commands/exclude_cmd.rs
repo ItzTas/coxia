@@ -5,10 +5,9 @@ use clap::Args;
 use crate::app::{App, UntrustedMode};
 use crate::cli::AppArgs;
 use crate::cli::commands::list_cmd::warn_skipped;
+use crate::config::find_repo_file;
 use crate::envfile::{append_to_exclude, repo_root};
 use crate::error::Error;
-
-const REPO_FILE_ENTRY: &str = ".coxia.lua";
 
 #[derive(Debug, Args)]
 pub struct ExcludeArgs {
@@ -38,7 +37,10 @@ pub async fn exclude_cmd(_app_args: &AppArgs, args: ExcludeArgs) -> Result<(), E
     warn_skipped(&app);
     let root =
         repo_root(&cwd).ok_or_else(|| Error::Usage("not inside a git repository".to_string()))?;
-    let mut entries = vec![REPO_FILE_ENTRY.to_string()];
+    let mut entries: Vec<String> = find_repo_file(&cwd)
+        .map(|file| file.to_string_lossy().into_owned())
+        .into_iter()
+        .collect();
     entries.extend(env_file_entries(&app, &root));
     let refs: Vec<&str> = entries.iter().map(String::as_str).collect();
     let added = append_to_exclude(&root, &refs)?.unwrap_or_default();
