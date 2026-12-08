@@ -427,6 +427,50 @@ fn explicitly_started_required_env_survives_the_holder() {
 }
 
 #[test]
+fn ctx_base_dir_is_the_directory_of_the_declaring_file() {
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    write_plugin(
+        &sandbox,
+        r#"return coxia.plugin {
+  name = "probe",
+  api = 1,
+  kinds = { probe = {
+    options = {},
+    fragment = function() end,
+    ready = function() return true end,
+    exports = function(svc, c, ctx) return { dir = ctx.base_dir } end,
+  } },
+}"#,
+    );
+    let path = dir(&sandbox);
+    sandbox.write_config(&format!(
+        r#"
+service "svc" {{ kind = "probe" }}
+env "e" {{
+  requires = {{ "svc" }},
+  processes = {{ p = {{
+    path = "{path}",
+    run = "echo base=$B; sleep 300",
+    ready = {{ log = "base=", timeout = 10 }},
+    vars = function(s) return {{ B = s.svc.dir }} end,
+  }} }},
+}}
+"#
+    ));
+    let out = sandbox.coxia(&["up", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let log = std::fs::read_to_string(state_dir(&sandbox).join("logs/e/p.log")).unwrap();
+    let config = sandbox
+        .dir
+        .path()
+        .join("config/coxia")
+        .canonicalize()
+        .unwrap();
+    assert!(log.contains(&format!("base={}", config.display())), "{log}");
+}
+
+#[test]
 fn vars_function_sees_required_env_exports() {
     let sandbox = Sandbox::new();
     let _cleanup = Cleanup(&sandbox);

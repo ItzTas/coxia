@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use common::Sandbox;
 
-const DATABASE_PASSWORD: &str = "p@ss w:rd$/x";
-const ENCODED_PASSWORD: &str = "p%40ss%20w%3Ard%24%2Fx";
+const DATABASE_PASSWORD: &str = r"p@ss w:rd$/x'\y";
+const ENCODED_PASSWORD: &str = "p%40ss%20w%3Ard%24%2Fx%27%5Cy";
 
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
@@ -92,6 +92,20 @@ impl Stack {
             .expect("run docker compose exec")
     }
 
+    fn logs_in(&self, env: &str, user: &str, db: &str, password: &str) -> bool {
+        Command::new("docker")
+            .args(["compose", "-p", &self.project(env), "-f"])
+            .arg(self.compose_file(env))
+            .args(["exec", "-T", "-e", "PGPASSWORD", "pg"])
+            .args(["psql", "-h", "pg", "-U", user, "-d", db, "-c", "select 1"])
+            .env("PGPASSWORD", password)
+            .current_dir(self.sandbox.dir.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
     fn scalar(&self, env: &str, user: &str, db: &str, sql: &str) -> String {
         let out = self.psql(env, user, db, sql);
         assert!(out.status.success(), "psql `{sql}` failed");
@@ -171,7 +185,7 @@ fn apply_creates_db_and_user_idempotently() {
         r#"service "pg" {{ kind = "postgres", port = {port} }}
 env "a" {{
   requires = {{ "pg" }},
-  pg = {{ database = "appdb", user = "appuser", password = "{DATABASE_PASSWORD}" }},
+  pg = {{ database = "appdb", user = "appuser", password = [==[{DATABASE_PASSWORD}]==] }},
   {process},
 }}"#,
         port = stack.port
@@ -189,6 +203,8 @@ env "a" {{
         ),
         "1"
     );
+    assert!(stack.logs_in("a", "appuser", "appdb", DATABASE_PASSWORD));
+    assert!(!stack.logs_in("a", "appuser", "appdb", "wrong"));
     let expected = format!(
         "url=postgres://appuser:{ENCODED_PASSWORD}@localhost:{}/appdb",
         stack.port
@@ -270,4 +286,49 @@ env "a" {{
     std::fs::write(&seed, "insert into t values (2);").unwrap();
     stack.up("a");
     assert_eq!(count(), "2");
+}
+
+#[test]
+#[ignore]
+fn seed_declared_in_a_repo_file_runs_from_its_directory() {
+    let stack = Stack::new(&["r"]);
+    let repo = stack.sandbox.dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(
+        repo.join("seed.sql"),
+        "create table t(x int); insert into t values (1);",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join(".coxia.lua"),
+        format!(
+            r#"service "pg" {{ kind = "postgres", port = {} }}
+env "r" {{
+  requires = {{ "pg" }},
+  pg = {{ database = "appdb", seed = {{ files = {{ "seed.sql" }} }} }},
+  processes = {{}},
+}}"#,
+            stack.port
+        ),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        stack
+            .sandbox
+            .coxia_command(&repo, args)
+            .env("COXIA_COMPOSE_PREFIX", &stack.prefix)
+            .output()
+            .expect("run coxia")
+    };
+    assert!(
+        run(&["allow", repo.join(".coxia.lua").to_str().unwrap()])
+            .status
+            .success()
+    );
+    let out = run(&["up", "r"]);
+    assert!(out.status.success(), "coxia up r: {}", stderr(&out));
+    assert_eq!(
+        stack.scalar("r", "appdb", "appdb", "select count(*) from t"),
+        "1"
+    );
 }

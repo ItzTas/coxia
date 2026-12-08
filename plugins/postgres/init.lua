@@ -45,12 +45,26 @@ local function seed_key(svc, c, file)
   return "seed:" .. svc.project .. ":" .. c.database .. ":" .. file
 end
 
-local function psql(svc, ctx, args, sql)
+local function set_line(name, value)
+  if value:find("[\r\n]") then
+    error("postgres: `" .. name .. "` cannot contain a newline")
+  end
+  local escaped = value:gsub("[\\']", "\\%0")
+  return "\\set " .. name .. " '" .. escaped .. "'\n"
+end
+
+local function psql(svc, ctx, args, vars, sql)
   local argv = { "psql", "-v", "ON_ERROR_STOP=1", "-tA" }
   for _, arg in ipairs(args) do
     argv[#argv + 1] = arg
   end
-  local result = coxia.compose.exec(svc.name, argv, { env = ctx.env, stdin = sql })
+  local script = {}
+  for name, value in pairs(vars) do
+    script[#script + 1] = set_line(name, value)
+  end
+  script[#script + 1] = sql
+  local result =
+    coxia.compose.exec(svc.name, argv, { env = ctx.env, stdin = table.concat(script) })
   if result.code ~= 0 then
     error("postgres: psql failed: " .. result.stderr)
   end
@@ -58,12 +72,7 @@ local function psql(svc, ctx, args, sql)
 end
 
 local function admin(svc, ctx, vars, sql)
-  local args = { "-U", SUPERUSER, "-d", "postgres" }
-  for name, value in pairs(vars) do
-    args[#args + 1] = "-v"
-    args[#args + 1] = name .. "=" .. value
-  end
-  return psql(svc, ctx, args, sql)
+  return psql(svc, ctx, { "-U", SUPERUSER, "-d", "postgres" }, vars, sql)
 end
 
 local function exists(svc, ctx, vars, sql)
@@ -80,7 +89,7 @@ local function resolve_seed_path(ctx, file)
   if file:sub(1, 1) == "/" then
     return file
   end
-  return ctx.config_dir .. "/" .. file
+  return ctx.base_dir .. "/" .. file
 end
 
 return coxia.plugin {
@@ -151,7 +160,7 @@ return coxia.plugin {
           local hash = coxia.hash.sha256(content)
           local key = seed_key(svc, c, file)
           if ctx.store:get(key) ~= hash then
-            psql(svc, ctx, { "-U", user_of(c), "-d", c.database }, content)
+            psql(svc, ctx, { "-U", user_of(c), "-d", c.database }, {}, content)
             ctx.store:set(key, hash)
           end
         end

@@ -162,5 +162,11 @@ fn allow_process_paths(lua: &Lua, config: &Config) {
         .values()
         .flat_map(|env| env.processes.values())
         .map(|process| process.path.clone());
-    ctx.allowed_roots.borrow_mut().extend(process_paths);
+    let origin_dirs = config
+        .envs
+        .values()
+        .filter_map(|env| env.origin.parent().map(Path::to_path_buf));
+    let mut roots = ctx.allowed_roots.borrow_mut();
+    roots.extend(process_paths);
+    roots.extend(origin_dirs);
 }

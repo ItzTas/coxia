@@ -1,4 +1,5 @@
 use mlua::{LuaSerdeExt, Table};
+use std::path::Path;
 
 use crate::app::App;
 use crate::lua::LuaCtx;
@@ -31,15 +32,14 @@ pub fn plugin_context(
         .unwrap_or_default();
     let table = lua.create_table().map_err(lua_error(plugin))?;
     table.set("exe", exe).map_err(lua_error(plugin))?;
-    let config_dir = lua
-        .app_data_ref::<LuaCtx>()
-        .map(|ctx| ctx.config_dir.display().to_string())
-        .unwrap_or_default();
-    table
-        .set("config_dir", config_dir)
-        .map_err(lua_error(plugin))?;
     if let Some(env) = env {
         table.set("env", env).map_err(lua_error(plugin))?;
+        if let Some(def) = app.config.envs.get(env) {
+            let base = def.origin.parent().unwrap_or(Path::new("."));
+            table
+                .set("base_dir", base.display().to_string())
+                .map_err(lua_error(plugin))?;
+        }
     }
     let store = lua
         .create_userdata(store.plugin_store(plugin))
