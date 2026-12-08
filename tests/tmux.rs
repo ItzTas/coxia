@@ -615,3 +615,53 @@ async fn a_split_process_window_keeps_its_process_on_up() {
         assert_eq!(stdout(&panes).lines().count(), 2, "{window}");
     }
 }
+
+#[tokio::test]
+#[ignore = "needs tmux"]
+async fn a_pane_without_the_process_tag_is_neither_alive_nor_killed() {
+    let tmux = Tmux::new(&["e"]);
+    tmux.sandbox.write_config(&format!(
+        r#"env "e" {{ processes = {{ p = {} }} }}"#,
+        tmux_process(&tmux.dir(), "p")
+    ));
+    assert!(tmux.coxia(&["up", "e"]).status.success());
+    let created = tmux.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "other",
+        "-P",
+        "-F",
+        "#{window_id} #{pane_id} #{pane_pid}",
+        "sleep 300",
+    ]);
+    assert!(created.status.success(), "{}", stderr(&created));
+    let text = stdout(&created);
+    let [window, pane, pid] = text.split_whitespace().collect::<Vec<_>>()[..] else {
+        panic!("unexpected new-session output: {text}");
+    };
+    let stranger = coxia::lua::proc::identify(pid.parse().unwrap()).expect("the pane process");
+    let file = tmux.sandbox.dir.path().join("state/coxia/envs/e.json");
+    let mut state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let handle = &mut state["nodes"]["p"]["handle"];
+    handle["session"] = "other".into();
+    handle["window"] = window.into();
+    handle["pane"] = pane.into();
+    handle["pgid"] = stranger.pgid.into();
+    handle["start_ticks"] = stranger.start_ticks.into();
+    std::fs::write(&file, state.to_string()).unwrap();
+
+    let status = tmux.coxia(&["status", "e", "--json"]);
+    let doc: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(doc["envs"][0]["nodes"][0]["alive"], false, "{doc}");
+    let out = tmux.coxia(&["down", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    assert!(coxia::lua::proc::alive(&stranger));
+    assert!(
+        tmux.tmux(&["display-message", "-t", pane, "-p", "ok"])
+            .status
+            .success()
+    );
+}

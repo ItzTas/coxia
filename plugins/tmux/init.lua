@@ -291,12 +291,13 @@ local function layout_position(layout, process)
 end
 
 local function pane_state(handle)
-  local result = tmux({ "display-message", "-p", "-t", handle.pane, "#{pane_pid} #{pane_dead}" })
+  local format = "#{pane_pid} #{pane_dead} #{" .. PANE_OPTION .. "}"
+  local result = tmux({ "display-message", "-p", "-t", handle.pane, format })
   if result.code ~= 0 then
     return nil
   end
-  local pid, dead = result.stdout:match("^(%d+) (%d)")
-  if tonumber(pid) ~= handle.pgid then
+  local pid, dead, key = result.stdout:match("^(%d+) (%d) ([^\n]*)")
+  if tonumber(pid) ~= handle.pgid or key ~= handle.key then
     return nil
   end
   return { dead = dead == "1" }
@@ -379,7 +380,14 @@ local function start(proc, ctx)
     tmux({ "kill-pane", "-t", pane })
     error(identity, 0)
   end
-  return { session = session, window = id, pane = pane, pgid = pid, start_ticks = identity.start_ticks }
+  return {
+    session = session,
+    window = id,
+    pane = pane,
+    key = spec.key,
+    pgid = pid,
+    start_ticks = identity.start_ticks,
+  }
 end
 
 local function alive(handle, ctx)
@@ -388,10 +396,12 @@ local function alive(handle, ctx)
 end
 
 local function stop(handle, grace_secs, ctx)
-  coxia.proc.stop(handle, grace_secs)
-  if pane_state(handle) then
-    tmux({ "kill-pane", "-t", handle.pane })
+  local state = pane_state(handle)
+  if not state or not (state.dead or coxia.proc.alive(handle)) then
+    return
   end
+  coxia.proc.stop(handle, grace_secs)
+  tmux({ "kill-pane", "-t", handle.pane })
 end
 
 local function uses_tmux(env)
