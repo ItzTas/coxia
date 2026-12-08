@@ -34,6 +34,7 @@ local function superuser_password(svc, ctx)
 end
 
 local RESERVED_ROLES = {
+  postgres = true,
   public = true,
   none = true,
   current_user = true,

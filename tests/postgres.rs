@@ -221,12 +221,9 @@ impl Stack {
 
 impl Drop for Stack {
     fn drop(&mut self) {
+        let vars = [("COXIA_COMPOSE_PREFIX", self.prefix.as_str())];
+        common::stop_host_processes(&self.sandbox, &self.envs, &vars);
         for env in &self.envs {
-            let _ = self
-                .command(self.sandbox.dir.path(), &["down", env])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
             let _ = Command::new("docker")
                 .args(["compose", "-p", &self.project(env), "down", "-v"])
                 .arg("--remove-orphans")
@@ -326,6 +323,33 @@ fn seed_runs_after_process_and_once() {
     std::fs::write(&seed, "insert into t values (2);").unwrap();
     stack.up("a");
     assert_eq!(count(), "2");
+
+    let sandbox = stack.path();
+    common::stop_host_processes(&stack.sandbox, &stack.envs, &[]);
+    assert!(
+        !host_processes_of(&sandbox),
+        "host processes of the sandbox are still running"
+    );
+}
+
+fn host_processes_of(sandbox: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    let me = std::process::id().to_string();
+    entries.flatten().any(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+            return false;
+        };
+        name != me
+            && String::from_utf8_lossy(&cmdline).contains(sandbox)
+            && !std::fs::read_to_string(entry.path().join("stat")).is_ok_and(|stat| {
+                stat.rsplit(')')
+                    .next()
+                    .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+            })
+    })
 }
 
 #[test]
@@ -411,6 +435,7 @@ fn failed_role_statements_leak_no_password() {
 fn pg_prefixed_and_special_role_names_are_reserved() {
     let stack = Stack::new(&["a"]);
     for user in [
+        "postgres",
         "pg_monitor",
         "none",
         "current_user",

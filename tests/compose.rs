@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::Sandbox;
 use coxia::compose::{ContainerState, parse_ps};
-use coxia::lua::proc::{ProcHandle, alive};
+use coxia::lua::proc::ProcHandle;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
 const BOX_SCRIPT: &str = "echo box-started; sleep 3600";
@@ -188,11 +188,11 @@ impl Stack {
 
 impl Drop for Stack {
     fn drop(&mut self) {
-        for env in self.envs.clone() {
-            if let Some(handle) = self.process_handle(&env, "p").filter(alive) {
-                let _ = kill_process_group(Pid::from_raw(handle.pgid).unwrap(), Signal::KILL);
-            }
+        let mut vars = vec![("COXIA_COMPOSE_PREFIX", self.prefix.as_str())];
+        if let Some(path) = &self.path {
+            vars.push(("PATH", path.as_str()));
         }
+        common::stop_host_processes(&self.sandbox, &self.envs, &vars);
         if self.path.is_some() {
             return;
         }

@@ -77,3 +77,38 @@ pub fn git(dir: &Path, args: &[&str]) {
         .expect("run git");
     assert!(status.success(), "git {args:?}");
 }
+
+pub fn stop_host_processes(sandbox: &Sandbox, envs: &[String], vars: &[(&str, &str)]) {
+    for env in envs {
+        let mut command = sandbox.coxia_command(sandbox.dir.path(), &["down", "--force", env]);
+        command
+            .envs(vars.iter().copied())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let _ = command.status();
+    }
+    let dir = sandbox.dir.path().join("state/coxia/envs");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let state: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let nodes = state["nodes"].as_object().cloned().unwrap_or_default();
+        for node in nodes.values() {
+            let Ok(handle) =
+                serde_json::from_value::<coxia::lua::proc::ProcHandle>(node["handle"].clone())
+            else {
+                continue;
+            };
+            let Some(pgid) = rustix::process::Pid::from_raw(handle.pgid) else {
+                continue;
+            };
+            if coxia::lua::proc::alive(&handle) {
+                let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+            }
+        }
+    }
+}
