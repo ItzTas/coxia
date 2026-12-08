@@ -11,18 +11,61 @@ local function escape(text)
   end))
 end
 
-local function field_errors(json)
+local FIELD_NAMES = {
+  firstName = "first_name",
+  lastName = "last_name",
+  redirectUris = "redirect_uris",
+  webOrigins = "web_origins",
+  clientId = "id",
+}
+
+local function params_of(item)
+  local shown = {}
+  for _, param in ipairs(item.params or {}) do
+    if tostring(param) ~= item.field then
+      shown[#shown + 1] = tostring(param)
+    end
+  end
+  if #shown == 0 then
+    return ""
+  end
+  if #shown == 2 and tonumber(shown[1]) and tonumber(shown[2]) then
+    return " (" .. shown[1] .. ".." .. shown[2] .. ")"
+  end
+  return " (" .. table.concat(shown, ", ") .. ")"
+end
+
+local function field_label(item)
+  return FIELD_NAMES[item.field] or item.field
+end
+
+local function field_errors(errors)
   local parts = {}
-  for _, item in ipairs(json.errors) do
-    parts[#parts + 1] = (item.field and (item.field .. ": ") or "") .. tostring(item.errorMessage)
+  for _, item in ipairs(errors) do
+    local label = item.field and (field_label(item) .. ": ") or ""
+    parts[#parts + 1] = label .. tostring(item.errorMessage) .. params_of(item)
   end
   return table.concat(parts, "; ")
 end
 
+local function field_items(json)
+  if type(json) ~= "table" then
+    return {}
+  end
+  if type(json.errors) == "table" and #json.errors > 0 then
+    return json.errors
+  end
+  if json.field then
+    return { json }
+  end
+  return {}
+end
+
 local function message_of(response)
   local json = response.json
-  if type(json) == "table" and type(json.errors) == "table" and #json.errors > 0 then
-    return field_errors(json)
+  local items = field_items(json)
+  if #items > 0 then
+    return field_errors(items)
   end
   local message = type(json) == "table" and (json.errorMessage or json.error_description or json.error or json.message)
   if type(message) == "string" and message ~= "" then
@@ -35,8 +78,16 @@ local function message_of(response)
   return body:sub(1, BODY_LIMIT)
 end
 
-local function describe(method, path, response)
-  return method .. " " .. path .. " answered " .. response.status .. ": " .. message_of(response)
+local function describe(scope, method, path, response)
+  local items = field_items(response.json)
+  local single = #items == 1 and items[1]
+  local message, label = message_of(response), scope
+  if single and single.field and label then
+    label = label .. "." .. field_label(single)
+    message = message:sub(#field_label(single) + 3)
+  end
+  local where = label and (label .. ": ") or ""
+  return where .. message .. " (" .. method .. " " .. path .. " answered " .. response.status .. ")"
 end
 
 local function names_of(list, field)
@@ -49,7 +100,7 @@ end
 
 function M.connect(base, username, password)
   local token
-  local api = {}
+  local api = { scope = nil }
 
   local function login()
     local response, err = coxia.http.request {
@@ -78,7 +129,7 @@ function M.connect(base, username, password)
       timeout_secs = TIMEOUT_SECS,
     }
     if not response then
-      error("keycloak: " .. method .. " " .. path .. " failed: " .. tostring(err), 0)
+      error("keycloak: " .. (api.scope and (api.scope .. ": ") or "") .. method .. " " .. path .. " failed: " .. tostring(err), 0)
     end
     if response.status == 401 and not retried then
       local failure = login()
@@ -93,7 +144,7 @@ function M.connect(base, username, password)
   function api.must(method, path, opts)
     local response = api.call(method, path, opts)
     if response.status < 200 or response.status >= 300 then
-      error("keycloak: " .. describe(method, path, response), 0)
+      error("keycloak: " .. describe(api.scope, method, path, response), 0)
     end
     return response
   end
@@ -128,7 +179,12 @@ function M.connect(base, username, password)
   return api
 end
 
+local function array(list)
+  return coxia.json.array(list)
+end
+
 local function ensure_realm(api, name, organizations)
+  api.scope = "realm"
   local path = "/admin/realms/" .. escape(name)
   local response = api.call("GET", path)
   if response.status == 404 then
@@ -138,7 +194,7 @@ local function ensure_realm(api, name, organizations)
     return
   end
   if response.status ~= 200 then
-    error("keycloak: " .. describe("GET", path, response), 0)
+    error("keycloak: " .. describe(api.scope, "GET", path, response), 0)
   end
   if organizations and not response.json.organizationsEnabled then
     api.must("PUT", path, { json = { organizationsEnabled = true } })
@@ -147,12 +203,13 @@ end
 
 local function ensure_roles(api, base, roles)
   for _, role in ipairs(roles) do
+    api.scope = "roles[" .. role .. "]"
     local path = base .. "/roles/" .. escape(role)
     local response = api.call("GET", path)
     if response.status == 404 then
       api.must("POST", base .. "/roles", { json = { name = role } })
     elseif response.status ~= 200 then
-      error("keycloak: " .. describe("GET", path, response), 0)
+      error("keycloak: " .. describe(api.scope, "GET", path, response), 0)
     end
   end
 end
@@ -165,10 +222,11 @@ local function stringify(config)
   return out
 end
 
-local function sync_mappers(api, base, scope_id, protocol, mappers)
+local function sync_mappers(api, base, scope_id, protocol, mappers, where)
   local path = base .. "/client-scopes/" .. scope_id .. "/protocol-mappers/models"
   local existing = names_of(api.list(path))
   for _, mapper in ipairs(mappers or {}) do
+    api.scope = where .. ".mappers[" .. mapper.name .. "]"
     local config = stringify(mapper.config)
     local found = existing[mapper.name]
     if not found then
@@ -192,6 +250,8 @@ local function scopes_by_name(api, base)
 end
 
 local function ensure_scope(api, base, scope)
+  local where = "client_scopes[" .. scope.name .. "]"
+  api.scope = where
   local protocol = scope.protocol or "openid-connect"
   local attributes = {}
   if scope.include_in_token_scope ~= nil then
@@ -211,20 +271,35 @@ local function ensure_scope(api, base, scope)
     found.protocol = protocol
     api.must("PUT", base .. "/client-scopes/" .. found.id, { json = found })
   end
-  sync_mappers(api, base, found.id, found.protocol or protocol, scope.mappers)
+  sync_mappers(api, base, found.id, found.protocol or protocol, scope.mappers, where)
 end
 
-local function client_representation(client)
+local function client_defaults()
   return {
-    clientId = client.id,
     enabled = true,
     protocol = "openid-connect",
     standardFlowEnabled = true,
-    publicClient = client.public ~= false,
-    directAccessGrantsEnabled = client.direct_access == true,
-    redirectUris = client.redirect_uris or { "*" },
-    webOrigins = client.web_origins or { "+" },
+    publicClient = true,
+    directAccessGrantsEnabled = false,
+    redirectUris = array({ "*" }),
+    webOrigins = array({ "+" }),
   }
+end
+
+local function declared_client_fields(client)
+  local fields = { clientId = client.id }
+  fields.publicClient = client.public
+  fields.directAccessGrantsEnabled = client.direct_access
+  fields.redirectUris = client.redirect_uris and array(client.redirect_uris) or nil
+  fields.webOrigins = client.web_origins and array(client.web_origins) or nil
+  return fields
+end
+
+local function overlay(target, fields)
+  for key, value in pairs(fields) do
+    target[key] = value
+  end
+  return target
 end
 
 local function assign_scopes(api, base, uuid, kind, names, other, scopes, where)
@@ -255,19 +330,17 @@ local function find_client(api, base, id)
 end
 
 local function ensure_client(api, base, client)
-  local desired = client_representation(client)
+  local where = "clients[" .. client.id .. "]"
+  api.scope = where
+  local declared = declared_client_fields(client)
   local found = find_client(api, base, client.id)
   if not found then
-    api.must("POST", base .. "/clients", { json = desired })
+    api.must("POST", base .. "/clients", { json = overlay(client_defaults(), declared) })
     found = find_client(api, base, client.id)
   else
-    for key, value in pairs(desired) do
-      found[key] = value
-    end
-    api.must("PUT", base .. "/clients/" .. found.id, { json = found })
+    api.must("PUT", base .. "/clients/" .. found.id, { json = overlay(found, declared) })
   end
   local scopes = scopes_by_name(api, base)
-  local where = "clients[" .. client.id .. "]"
   assign_scopes(api, base, found.id, "default", client.default_scopes, "optional", scopes, where .. ".default_scopes")
   assign_scopes(api, base, found.id, "optional", client.optional_scopes, "default", scopes, where .. ".optional_scopes")
 end
@@ -275,12 +348,13 @@ end
 local function role_representations(api, base, roles, where)
   local out = {}
   for _, role in ipairs(roles or {}) do
-    local response = api.call("GET", base .. "/roles/" .. escape(role))
+    local path = base .. "/roles/" .. escape(role)
+    local response = api.call("GET", path)
     if response.status == 404 then
       error("keycloak: " .. where .. ": role `" .. role .. "` does not exist", 0)
     end
     if response.status ~= 200 then
-      error("keycloak: " .. describe("GET", base .. "/roles/" .. escape(role), response), 0)
+      error("keycloak: " .. describe(api.scope, "GET", path, response), 0)
     end
     out[#out + 1] = { id = response.json.id, name = response.json.name }
   end
@@ -300,7 +374,7 @@ local function map_roles(api, base, target, roles, where)
     end
   end
   if #missing > 0 then
-    api.must("POST", path, { json = missing })
+    api.must("POST", path, { json = array(missing) })
   end
 end
 
@@ -326,6 +400,7 @@ end
 
 local function ensure_group(api, base, group, parent, paths)
   local path = (parent and parent.path or "") .. "/" .. group.name
+  api.scope = "groups[" .. path .. "]"
   local found = find_group(api, base, parent and parent.id, group.name)
   if not found then
     local create = parent and (base .. "/groups/" .. parent.id .. "/children") or (base .. "/groups")
@@ -357,6 +432,34 @@ local function resolve_group(api, base, path, paths)
   return parent_id
 end
 
+local function slug_of(name)
+  return (name:lower():gsub("[^%w]+", "-"):gsub("^%-+", ""):gsub("%-+$", ""))
+end
+
+local function alias_of(org)
+  if org.alias then
+    return org.alias
+  end
+  local alias = slug_of(org.name)
+  if alias == "" then
+    error("keycloak: organizations[" .. org.name .. "].alias: cannot derive an alias from the name, declare `alias`", 0)
+  end
+  return alias
+end
+
+local function check_alias(org)
+  if org.alias and not org.alias:match("^[%w%-._~]+$") then
+    error(
+      "keycloak: organizations["
+        .. org.name
+        .. "].alias: `"
+        .. org.alias
+        .. "` must use only letters, digits, `-`, `.`, `_` and `~`",
+      0
+    )
+  end
+end
+
 local function domain_names(org)
   local names = {}
   for _, domain in ipairs(org.domains or {}) do
@@ -375,7 +478,7 @@ local function find_org(api, base, name)
 end
 
 local function merged_domains(existing, declared)
-  local seen, out = {}, {}
+  local seen, out = {}, array({})
   for _, list in ipairs({ existing, declared or {} }) do
     for _, name in ipairs(list) do
       if not seen[name] then
@@ -388,11 +491,12 @@ local function merged_domains(existing, declared)
 end
 
 local function ensure_org(api, base, org)
+  api.scope = "organizations[" .. org.name .. "]"
   local found = find_org(api, base, org.name)
   if not found then
     local domains = merged_domains({}, org.domains)
     api.must("POST", base .. "/organizations", {
-      json = { name = org.name, alias = org.alias or org.name, domains = #domains > 0 and domains or nil },
+      json = { name = org.name, alias = alias_of(org), domains = #domains > 0 and domains or nil },
     })
     return
   end
@@ -405,29 +509,29 @@ local function ensure_org(api, base, org)
   end
 end
 
-local function find_user(api, base, name)
-  local found = api.must("GET", base .. "/users?username=" .. escape(name) .. "&exact=true").json or {}
+local function find_user(api, base, username)
+  local found = api.must("GET", base .. "/users?username=" .. escape(username) .. "&exact=true").json or {}
   for _, user in ipairs(found) do
-    if user.username == name then
+    if user.username == username then
       return user
     end
   end
 end
 
-local function user_representation(user)
-  local desired = { username = user.name, enabled = true }
-  desired.email = user.email
-  desired.firstName = user.first_name
-  desired.lastName = user.last_name
-  desired.emailVerified = user.email and true or nil
-  return desired
+local function declared_user_fields(user, username)
+  local fields = { username = username, enabled = true }
+  fields.email = user.email
+  fields.firstName = user.first_name
+  fields.lastName = user.last_name
+  fields.emailVerified = user.email and true or nil
+  return fields
 end
 
-local function profile_defaults(user)
+local function profile_defaults(username)
   return {
-    email = user.name .. "@example.com",
-    firstName = user.name,
-    lastName = user.name,
+    email = username .. "@example.com",
+    firstName = username,
+    lastName = username,
     emailVerified = true,
   }
 end
@@ -440,18 +544,20 @@ local function fill_missing(target, defaults)
   end
 end
 
-local function ensure_user(api, base, user)
-  local desired = user_representation(user)
-  local found = find_user(api, base, user.name)
+local function ensure_user(api, base, user, username, where)
+  local desired = declared_user_fields(user, username)
+  local found = find_user(api, base, username)
   if not found then
-    fill_missing(desired, profile_defaults(user))
+    fill_missing(desired, profile_defaults(username))
     api.must("POST", base .. "/users", { json = desired })
-    return find_user(api, base, user.name)
+    found = find_user(api, base, username)
+    if not found then
+      error("keycloak: " .. where .. ": the user was created but cannot be found as `" .. username .. "`", 0)
+    end
+    return found
   end
-  for key, value in pairs(desired) do
-    found[key] = value
-  end
-  fill_missing(found, profile_defaults(user))
+  overlay(found, desired)
+  fill_missing(found, profile_defaults(username))
   api.must("PUT", base .. "/users/" .. found.id, { json = found })
   return found
 end
@@ -481,13 +587,21 @@ end
 
 local function converge_user(api, base, user, cache)
   local where = "users[" .. user.name .. "]"
-  local found = ensure_user(api, base, user)
+  api.scope = where
+  local found = ensure_user(api, base, user, user.name:lower(), where)
   api.must("PUT", base .. "/users/" .. found.id .. "/reset-password", {
     json = { type = "password", value = user.password, temporary = false },
   })
   map_roles(api, base, base .. "/users/" .. found.id, user.roles, where .. ".roles")
   join_groups(api, base, found.id, user.groups, cache, where .. ".groups")
   join_orgs(api, base, found.id, user.organizations, where .. ".organizations")
+end
+
+function M.check(c)
+  for _, org in ipairs(c.organizations or {}) do
+    check_alias(org)
+    alias_of(org)
+  end
 end
 
 function M.converge(api, realm, c)
@@ -510,6 +624,7 @@ function M.converge(api, realm, c)
   for _, user in ipairs(c.users or {}) do
     converge_user(api, base, user, paths)
   end
+  api.scope = nil
 end
 
 return M

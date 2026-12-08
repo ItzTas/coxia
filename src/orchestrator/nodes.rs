@@ -184,6 +184,7 @@ impl Run<'_> {
         svc.set("name", def.name.as_str())?;
         svc.set("options", def.options.clone())?;
         svc.set("project", project_name(def, env))?;
+        svc.set("shared", def.shared)?;
         let ctx = plugin_context(self.app, self.store, &kind.plugin, Some(env))?;
         Ok((svc, ctx))
     }

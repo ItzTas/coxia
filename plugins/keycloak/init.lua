@@ -47,11 +47,18 @@ local function require_realm(svc, c, ctx)
   end
 end
 
+local GROUP_KEYS = { name = true, roles = true, children = true }
+
 local function check_groups(groups, parent)
   for index, group in ipairs(groups or {}) do
     local label = (parent or "groups") .. "[" .. index .. "]"
     if type(group) ~= "table" or type(group.name) ~= "string" then
       error("keycloak: `" .. label .. "` needs a string `name`", 0)
+    end
+    for key in pairs(group) do
+      if not GROUP_KEYS[key] then
+        error("keycloak: `" .. label .. "` has an unknown key `" .. tostring(key) .. "`, accepted: children, name, roles", 0)
+      end
     end
     if group.name == "" or group.name:find("/", 1, true) then
       error("keycloak: `" .. label .. ".name` cannot be empty or contain `/`", 0)
@@ -66,25 +73,40 @@ local function check_groups(groups, parent)
   end
 end
 
+local function reset_message(svc, ctx)
+  local down = "coxia down " .. ctx.env
+  if svc.shared then
+    down = down .. " (and every other env that uses `" .. svc.name .. "`, or add --force)"
+  end
+  return table.concat({
+    "keycloak: service `" .. svc.name .. "` refused the stored admin password; its data volume was created with another one.",
+    "To reset it (this deletes the Keycloak data):",
+    "  1. " .. down,
+    "  2. docker compose -p " .. svc.project .. " rm -sf " .. svc.name,
+    "  3. docker volume rm " .. svc.project .. "_" .. svc.name .. "-data",
+    "  4. coxia up " .. ctx.env,
+  }, "\n")
+end
+
 local function connect(svc, ctx)
   local api, failure = admin.connect(url_of(svc), ADMIN_USER, admin_password(svc, ctx))
   if api then
     return api
   end
   if failure.refused then
-    error(
-      "keycloak: service `"
-        .. svc.name
-        .. "` refused the stored admin password; its data volume was probably created with another one."
-        .. " Run `coxia down`, remove the volume with `docker volume rm "
-        .. svc.project
-        .. "_"
-        .. svc.name
-        .. "-data`, then run `coxia up` again",
-      0
-    )
+    error(reset_message(svc, ctx), 0)
   end
   error("keycloak: cannot get an admin token: " .. failure.message, 0)
+end
+
+local GROUP_DEPTH = 8
+
+local function group_schema(depth)
+  local children = "table?"
+  if depth > 0 then
+    children = schema.opt(schema.list(group_schema(depth - 1)))
+  end
+  return { name = "string", roles = schema.opt(schema.list("string")), children = children }
 end
 
 local mapper = { name = "string", type = "string", config = "table?" }
@@ -121,11 +143,7 @@ return coxia.plugin {
           default_scopes = strings,
           optional_scopes = strings,
         })),
-        groups = schema.opt(schema.list({
-          name = "string",
-          roles = strings,
-          children = "table?",
-        })),
+        groups = schema.opt(schema.list(group_schema(GROUP_DEPTH))),
         organizations = schema.opt(schema.list({
           name = "string",
           alias = "string?",
@@ -172,6 +190,7 @@ return coxia.plugin {
       apply = function(svc, c, ctx)
         require_realm(svc, c, ctx)
         check_groups(c.groups)
+        admin.check(c)
         local api = connect(svc, ctx)
         admin.converge(api, c.realm, c)
         if c.customize then

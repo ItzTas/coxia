@@ -22,12 +22,13 @@ fn random_suffix() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("bind a free port")
-        .local_addr()
-        .unwrap()
-        .port()
+fn free_ports() -> (u16, u16) {
+    let first = TcpListener::bind("127.0.0.1:0").expect("bind a free port");
+    let second = TcpListener::bind("127.0.0.1:0").expect("bind a free port");
+    (
+        first.local_addr().unwrap().port(),
+        second.local_addr().unwrap().port(),
+    )
 }
 
 fn form_body(pairs: &[(&str, &str)]) -> String {
@@ -58,11 +59,12 @@ struct Stack {
 
 impl Stack {
     fn new(envs: &[&str]) -> Stack {
+        let (port, management_port) = free_ports();
         Stack {
             sandbox: Sandbox::new(),
             prefix: format!("coxia-test-{}", random_suffix()),
-            port: free_port(),
-            management_port: free_port(),
+            port,
+            management_port,
             envs: envs.iter().map(|env| env.to_string()).collect(),
         }
     }
@@ -113,9 +115,9 @@ impl Stack {
   kc = {{ {contribution} }},
   processes = {{ show = {{
     path = "{path}",
-    run = "echo issuer=$ISSUER admin=$ADMIN realm=$REALM; sleep 300",
+    run = "echo url=$URL issuer=$ISSUER admin=$ADMIN realm=$REALM; sleep 300",
     ready = {{ log = "realm=", timeout = 20 }},
-    vars = function(s) return {{ ISSUER = s.kc.issuer_uri, ADMIN = s.kc.admin_url, REALM = s.kc.realm }} end,
+    vars = function(s) return {{ URL = s.kc.url, ISSUER = s.kc.issuer_uri, ADMIN = s.kc.admin_url, REALM = s.kc.realm }} end,
   }} }},
 }}"#,
             path = self.sandbox.dir.path().display()
@@ -125,6 +127,36 @@ impl Stack {
     fn log(&self, env: &str) -> String {
         std::fs::read_to_string(self.state_dir().join(format!("logs/{env}/show.log")))
             .unwrap_or_default()
+    }
+
+    fn exported(&self, env: &str, key: &str) -> String {
+        let log = self.log(env);
+        let at = log.find(&format!("{key}=")).expect("an exported value");
+        log[at + key.len() + 1..]
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    fn admin_put(&self, env: &str, path: &str, body: &Value) {
+        let token = self.admin_token(env);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let status = rt.block_on(async {
+            client()
+                .put(format!("{}/admin/realms{path}", self.url()))
+                .bearer_auth(token)
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .expect("admin request")
+                .status()
+        });
+        assert!(status.is_success(), "PUT {path}: {status}");
     }
 
     fn admin_token(&self, env: &str) -> String {
@@ -289,7 +321,11 @@ fn token_has_roles_groups_and_organization() {
             .unwrap()
             .contains(&Value::from("/acme/gestor"))
     );
-    assert!(claims["organization"].to_string().contains("acme"));
+    assert!(
+        claims["organization"]
+            .as_object()
+            .is_some_and(|orgs| orgs.contains_key("acme"))
+    );
 
     let log = stack.log("a");
     assert!(
@@ -437,9 +473,14 @@ fn use_reuses_owner_realm() {
     stack.up_ok("a");
     stack.up_ok("b");
 
-    let expected = format!("issuer={}/realms/shared", stack.url());
-    assert!(stack.log("a").contains(&expected));
-    assert!(stack.log("b").contains(&expected));
+    for key in ["url", "realm", "issuer", "admin"] {
+        assert_eq!(stack.exported("a", key), stack.exported("b", key), "{key}");
+    }
+    assert_eq!(
+        stack.exported("b", "issuer"),
+        format!("{}/realms/shared", stack.url())
+    );
+    assert_eq!(stack.exported("b", "realm"), "shared");
 }
 
 #[test]
@@ -510,10 +551,31 @@ fn a_refused_admin_password_tells_how_to_reset() {
     let out = stack.up("a");
     assert_eq!(out.status.code(), Some(1));
     let text = stderr(&out);
-    let volume = format!("docker volume rm {}_kc-data", stack.project("a"));
-    assert!(text.contains(&volume), "{text}");
-    assert!(text.contains("coxia down"), "{text}");
+    let project = stack.project("a");
+    let steps = [
+        "coxia down a".to_string(),
+        format!("docker compose -p {project} rm -sf kc"),
+        format!("docker volume rm {project}_kc-data"),
+        "coxia up a".to_string(),
+    ];
+    for step in &steps {
+        assert!(text.contains(step.as_str()), "{step}: {text}");
+    }
     assert!(!text.contains("not-the-bootstrap-password"), "{text}");
+
+    assert!(stack.coxia(&["down", "a"]).status.success());
+    let removed = Command::new("docker")
+        .args(["compose", "-p", &project, "rm", "-sf", "kc"])
+        .current_dir(stack.sandbox.dir.path())
+        .output()
+        .unwrap();
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    let volume = Command::new("docker")
+        .args(["volume", "rm", &format!("{project}_kc-data")])
+        .output()
+        .unwrap();
+    assert!(volume.status.success(), "{}", stderr(&volume));
+    stack.up_ok("a");
 }
 
 #[test]
@@ -544,4 +606,117 @@ fn organizations_turn_on_in_an_existing_realm_and_grow_their_domains() {
     let orgs = stack.admin_get("a", "/t/organizations?search=acme&exact=true");
     assert_eq!(orgs.as_array().unwrap().len(), 1);
     assert_eq!(orgs[0]["domains"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+#[ignore]
+fn uppercase_usernames_converge_twice() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", clients = { { id = "c", direct_access = true } },
+  users = { { name = "Alice", password = "dev-pass-1" } },"#,
+    ));
+    stack.up_ok("a");
+    let before = stack.user_id("a", "t", "alice");
+    stack.up_ok("a");
+    assert_eq!(stack.user_id("a", "t", "alice"), before);
+    let grant = stack.password_grant("t", "c", "Alice", USER_PASSWORD, "openid");
+    assert!(grant["access_token"].is_string());
+    let out = stack.coxia(&["up", "a", "--json"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("users: Alice/dev-pass-1"));
+}
+
+#[test]
+#[ignore]
+fn empty_lists_are_sent_as_json_arrays() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t",
+  clients = { { id = "c", redirect_uris = {}, web_origins = {} } },
+  organizations = { { name = "acme" } },"#,
+    ));
+    stack.up_ok("a");
+    stack.up_ok("a");
+    let client = stack.admin_get("a", "/t/clients?clientId=c");
+    assert_eq!(client[0]["redirectUris"], serde_json::json!([]));
+    assert_eq!(client[0]["webOrigins"], serde_json::json!([]));
+}
+
+#[test]
+#[ignore]
+fn undeclared_client_fields_set_by_hand_survive_an_apply() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block("a", r#"realm = "t", clients = { { id = "c" } },"#));
+    stack.up_ok("a");
+    let client = stack.admin_get("a", "/t/clients?clientId=c");
+    let id = client[0]["id"].as_str().unwrap().to_string();
+    let mut edited = client[0].clone();
+    edited["publicClient"] = Value::Bool(false);
+    edited["directAccessGrantsEnabled"] = Value::Bool(true);
+    edited["webOrigins"] = serde_json::json!(["http://hand.test"]);
+    stack.admin_put("a", &format!("/t/clients/{id}"), &edited);
+
+    stack.up_ok("a");
+    let after = stack.admin_get("a", &format!("/t/clients/{id}"));
+    assert_eq!(after["publicClient"], Value::Bool(false));
+    assert_eq!(after["directAccessGrantsEnabled"], Value::Bool(true));
+    assert_eq!(after["webOrigins"], serde_json::json!(["http://hand.test"]));
+}
+
+#[test]
+#[ignore]
+fn keycloak_errors_carry_the_declaration_path_and_field() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", users = { { name = "ab", password = "dev-pass-1" } },"#,
+    ));
+    let out = stack.up("a");
+    assert_eq!(out.status.code(), Some(1));
+    let text = stderr(&out);
+    assert!(
+        text.contains("users[ab].username: error-invalid-length (3..255)"),
+        "{text}"
+    );
+
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", organizations = { { name = "Big Corp", alias = "bad alias!" } },"#,
+    ));
+    let out = stack.up("a");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("organizations[Big Corp].alias"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+#[ignore]
+fn organization_alias_defaults_to_a_slug_of_the_name() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", organizations = { { name = "Big Corp & Sons" } },"#,
+    ));
+    stack.up_ok("a");
+    stack.up_ok("a");
+    let orgs = stack.admin_get("a", "/t/organizations?search=Big&exact=false");
+    assert_eq!(orgs.as_array().unwrap().len(), 1);
+    assert_eq!(orgs[0]["alias"], "big-corp-sons");
+}
+
+#[test]
+fn nested_group_children_are_validated_before_anything_starts() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", groups = { { name = "a", children = { { name = "b", children = { { name = "c", rolse = { "x" } } } } } } },"#,
+    ));
+    let out = stack.up("a");
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("rolse"), "{}", stderr(&out));
 }

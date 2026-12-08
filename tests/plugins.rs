@@ -287,3 +287,33 @@ env "e" { requires = { "svc" }, processes = {} }"#,
         stderr(&out)
     );
 }
+
+#[test]
+fn a_service_ready_timeout_option_overrides_the_kind_default() {
+    let sandbox = Sandbox::new();
+    write_plugin(
+        &sandbox,
+        "slow",
+        r#"return coxia.plugin {
+  name = "slow",
+  api = 1,
+  kinds = { slow = {
+    ready_timeout = 600,
+    options = { ready_timeout = "integer?" },
+    fragment = function() return nil end,
+    ready = function() return false end,
+  } },
+}"#,
+    );
+    sandbox.write_config(
+        r#"service "svc" { kind = "slow", ready_timeout = 1 }
+env "e" { requires = { "svc" }, processes = {} }"#,
+    );
+    let out = sandbox.coxia(&["up", "e"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("not ready after 1s"),
+        "{}",
+        stderr(&out)
+    );
+}
