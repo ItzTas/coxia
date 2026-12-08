@@ -13,6 +13,8 @@ pub enum Error {
     Proc(#[from] crate::lua::proc::ProcError),
     #[error(transparent)]
     Plugin(#[from] crate::plugins::PluginError),
+    #[error(transparent)]
+    Config(#[from] crate::config::ConfigError),
 }
 
 impl Error {
@@ -25,6 +27,7 @@ impl Error {
             Error::Proc(_) => 1,
             Error::Plugin(crate::plugins::PluginError::Call { .. }) => 1,
             Error::Plugin(_) => 2,
+            Error::Config(_) => 2,
         }
     }
 }
