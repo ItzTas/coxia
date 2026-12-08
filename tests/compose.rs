@@ -456,6 +456,24 @@ fn dollar_signs_reach_the_container_as_written() {
 
 #[test]
 #[ignore = "needs docker compose"]
+fn a_failed_container_shows_thirty_log_lines() {
+    let stack = Stack::new(&["e"]);
+    stack.plugin(&box_plugin(
+        "for i in $(seq 1 25); do echo line-$i; done; exit 1",
+        "",
+    ));
+    stack.sandbox.write_config(OWNED);
+    let out = stack.coxia(&["up", "e"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).lines().any(|line| line.ends_with("line-1")),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+#[ignore = "needs docker compose"]
 fn logs_follow_exits_on_sigterm_and_sighup_and_stops_compose() {
     let stack = Stack::new(&["e"]);
     stack.plugin(&box_plugin(BOX_SCRIPT, ""));

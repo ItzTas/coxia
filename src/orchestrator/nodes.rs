@@ -28,7 +28,7 @@ use super::vars::{self, Exports};
 const ALIVE_POLL: Duration = Duration::from_millis(200);
 const SERVICE_POLL: Duration = Duration::from_secs(1);
 const SERVICE_READY_SECS: u64 = 180;
-const LOG_TAIL_LINES: usize = 10;
+const CONTAINER_LOG_TAIL_LINES: usize = 30;
 
 pub(super) struct Run<'a> {
     pub app: &'a App,
@@ -446,7 +446,7 @@ impl Run<'_> {
 
     async fn container_failure(&self, container: &ContainerRef, reason: &str) -> Failure {
         let tail = match ComposeProject::open(&self.app.paths.state_dir, &container.project) {
-            Ok(project) => log_tail(&project, &container.service, LOG_TAIL_LINES).await,
+            Ok(project) => log_tail(&project, &container.service, CONTAINER_LOG_TAIL_LINES).await,
             Err(err) => Err(err),
         };
         Failure::Node {
