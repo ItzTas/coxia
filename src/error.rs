@@ -26,6 +26,8 @@ pub enum Error {
     #[error(transparent)]
     EnvFile(#[from] crate::envfile::EnvFileError),
     #[error(transparent)]
+    Logs(#[from] crate::logs::LogsError),
+    #[error(transparent)]
     Graph(Box<crate::graph::GraphError>),
     #[error(transparent)]
     Up(Box<crate::orchestrator::UpError>),
@@ -54,6 +56,13 @@ boxed_from!(
 fn envfile_exit_code(err: &crate::envfile::EnvFileError) -> i32 {
     match err {
         crate::envfile::EnvFileError::Tracked { .. } => 2,
+        _ => 1,
+    }
+}
+
+fn logs_exit_code(err: &crate::logs::LogsError) -> i32 {
+    match err {
+        crate::logs::LogsError::UnknownName { .. } | crate::logs::LogsError::BadDuration(_) => 2,
         _ => 1,
     }
 }
@@ -87,6 +96,7 @@ impl Error {
             Error::State(_) => 1,
             Error::Select(_) => 2,
             Error::Ready(_) => 1,
+            Error::Logs(err) => logs_exit_code(err),
             Error::EnvFile(err) => envfile_exit_code(err),
             Error::Graph(err) => graph_exit_code(err),
             Error::Up(err) => match &**err {

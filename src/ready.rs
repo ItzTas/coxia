@@ -26,15 +26,19 @@ fn format_tail(tail: &[String]) -> String {
     format!(", last log lines:\n{}", tail.join("\n"))
 }
 
-fn strip_timestamp(line: &str) -> &str {
+pub fn split_timestamp(line: &str) -> (Option<u64>, &str) {
     match line.split_once(' ') {
         Some((stamp, rest))
             if stamp.len() == TIMESTAMP_DIGITS && stamp.bytes().all(|b| b.is_ascii_digit()) =>
         {
-            rest
+            (stamp.parse().ok(), rest)
         }
-        _ => line,
+        _ => (None, line),
     }
+}
+
+fn strip_timestamp(line: &str) -> &str {
+    split_timestamp(line).1
 }
 
 fn read_lines(log: &Path) -> Vec<String> {

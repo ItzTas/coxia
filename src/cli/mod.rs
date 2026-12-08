@@ -8,6 +8,7 @@ use commands::down_cmd::{DownArgs, down_cmd};
 use commands::exclude_cmd::{ExcludeArgs, exclude_cmd};
 use commands::list_cmd::{ListArgs, list_cmd};
 use commands::logpipe_cmd::{LogpipeArgs, logpipe_cmd};
+use commands::logs_cmd::{LogsArgs, logs_cmd};
 use commands::plugins_cmd::{PluginsArgs, plugins_cmd};
 use commands::status_cmd::{StatusArgs, status_cmd};
 use commands::up_cmd::{UpArgs, up_cmd};
@@ -34,6 +35,8 @@ enum Command {
     Down(DownArgs),
     /// Show what is running
     Status(StatusArgs),
+    /// Show and follow the logs of an environment
+    Logs(LogsArgs),
     /// List the configured environments
     List(ListArgs),
     /// List the loaded plugins and what they provide
@@ -67,6 +70,7 @@ fn execute(cli: Cli) -> Result<(), Error> {
             Some(Command::Up(args)) => up_cmd(&cli.app_args, args).await,
             Some(Command::Down(args)) => down_cmd(&cli.app_args, args).await,
             Some(Command::Status(args)) => status_cmd(&cli.app_args, args).await,
+            Some(Command::Logs(args)) => logs_cmd(&cli.app_args, args).await,
             Some(Command::List(args)) => list_cmd(&cli.app_args, args).await,
             Some(Command::Plugins(args)) => plugins_cmd(&cli.app_args, args).await,
             Some(Command::Exclude(args)) => exclude_cmd(&cli.app_args, args).await,

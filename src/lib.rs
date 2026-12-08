@@ -5,6 +5,7 @@ pub mod envfile;
 pub mod error;
 pub mod graph;
 pub mod logpipe;
+pub mod logs;
 pub mod lua;
 pub mod orchestrator;
 pub mod paths;
