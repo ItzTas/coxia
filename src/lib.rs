@@ -1,5 +1,6 @@
 pub mod app;
 pub mod cli;
+pub mod compose;
 pub mod config;
 pub mod envfile;
 pub mod error;

@@ -53,7 +53,7 @@ fn io_error(file: &Path) -> impl FnOnce(std::io::Error) -> StateError + '_ {
     }
 }
 
-fn read_json<T: DeserializeOwned>(file: &Path) -> Result<Option<T>, StateError> {
+pub(crate) fn read_json<T: DeserializeOwned>(file: &Path) -> Result<Option<T>, StateError> {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -67,7 +67,7 @@ fn read_json<T: DeserializeOwned>(file: &Path) -> Result<Option<T>, StateError> 
         })
 }
 
-fn write_json(file: &Path, value: &impl Serialize) -> Result<(), StateError> {
+pub(crate) fn write_json(file: &Path, value: &impl Serialize) -> Result<(), StateError> {
     let text = serde_json::to_string_pretty(value).map_err(|source| StateError::Json {
         file: file.to_path_buf(),
         source,

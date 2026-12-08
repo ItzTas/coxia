@@ -1,0 +1,342 @@
+mod ps;
+mod types;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::process::Stdio;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+
+use crate::config::ServiceDef;
+use crate::state::{check_name, read_json, write_json};
+
+pub use ps::parse_ps;
+pub use types::{ComposeError, ComposeOutput, ComposeProject, ContainerState};
+
+const PREFIX_VAR: &str = "COXIA_COMPOSE_PREFIX";
+const DEFAULT_PREFIX: &str = "coxia";
+const DOCKER: &str = "docker";
+const COMPOSE_DIR: &str = "compose";
+
+#[derive(Deserialize)]
+struct Document {
+    #[serde(default)]
+    services: BTreeMap<String, Value>,
+}
+
+fn prefix() -> String {
+    std::env::var(PREFIX_VAR).unwrap_or_else(|_| DEFAULT_PREFIX.to_string())
+}
+
+pub fn shared_project() -> String {
+    format!("{}-shared", prefix())
+}
+
+pub fn env_project(env: &str) -> String {
+    format!("{}-{}", prefix(), env.replace([':', '.'], "-"))
+}
+
+pub fn project_name(service: &ServiceDef, env: &str) -> String {
+    if service.shared {
+        return shared_project();
+    }
+    env_project(env)
+}
+
+fn named_volume(entry: &str) -> Option<(&str, &str)> {
+    let (name, rest) = entry.split_once(':')?;
+    let named = name.starts_with(|c: char| c.is_ascii_alphanumeric()) && !name.contains('/');
+    named.then_some((name, rest))
+}
+
+fn prefix_volumes(service: &str, definition: &mut Value, declared: &mut BTreeSet<String>) {
+    let Some(volumes) = definition.get_mut("volumes").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let own = format!("{service}-");
+    for volume in volumes {
+        let Some((name, rest)) = volume.as_str().and_then(named_volume) else {
+            continue;
+        };
+        let name = match name.starts_with(&own) {
+            true => name.to_string(),
+            false => format!("{own}{name}"),
+        };
+        *volume = Value::String(format!("{name}:{rest}"));
+        declared.insert(name);
+    }
+}
+
+impl ComposeProject {
+    pub fn open(state_dir: &Path, name: &str) -> Result<ComposeProject, ComposeError> {
+        check_name(name)?;
+        let file = state_dir.join(COMPOSE_DIR).join(format!("{name}.json"));
+        let document: Option<Document> = read_json(&file)?;
+        Ok(ComposeProject {
+            name: name.to_string(),
+            file,
+            services: document
+                .map(|document| document.services)
+                .unwrap_or_default(),
+        })
+    }
+
+    pub fn write(&self) -> Result<(), ComposeError> {
+        let mut services = self.services.clone();
+        let mut declared = BTreeSet::new();
+        for (name, definition) in &mut services {
+            prefix_volumes(name, definition, &mut declared);
+        }
+        let mut document = json!({ "services": services });
+        if !declared.is_empty() {
+            let volumes = declared.into_iter().map(|name| (name, json!({})));
+            document["volumes"] = Value::Object(volumes.collect());
+        }
+        Ok(write_json(&self.file, &document)?)
+    }
+}
+
+async fn run(
+    mut command: Command,
+    project: &ComposeProject,
+    args: &[&str],
+    stdin: Option<&str>,
+) -> Result<ComposeOutput, ComposeError> {
+    command
+        .args(["compose", "-p", &project.name, "-f"])
+        .arg(&project.file)
+        .args(args)
+        .stdin(stdin.map_or_else(Stdio::null, |_| Stdio::piped()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn().map_err(ComposeError::Spawn)?;
+    let pipe = child.stdin.take();
+    let input = stdin.unwrap_or_default().as_bytes();
+    let feed = async move {
+        let Some(mut pipe) = pipe else {
+            return Ok(());
+        };
+        match pipe.write_all(input).await {
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+            other => other,
+        }
+    };
+    let (fed, output) = tokio::join!(feed, child.wait_with_output());
+    fed.map_err(ComposeError::Stdin)?;
+    let output = output.map_err(ComposeError::Spawn)?;
+    Ok(ComposeOutput {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+fn full_args(project: &ComposeProject, args: &[&str]) -> Vec<String> {
+    let file = project.file.display().to_string();
+    ["compose", "-p", &project.name, "-f", &file]
+        .iter()
+        .chain(args)
+        .map(|arg| arg.to_string())
+        .collect()
+}
+
+pub async fn compose(
+    project: &ComposeProject,
+    args: &[&str],
+) -> Result<ComposeOutput, ComposeError> {
+    checked(Command::new(DOCKER), project, args).await
+}
+
+async fn checked(
+    command: Command,
+    project: &ComposeProject,
+    args: &[&str],
+) -> Result<ComposeOutput, ComposeError> {
+    let output = run(command, project, args, None).await?;
+    if output.code == 0 {
+        return Ok(output);
+    }
+    Err(ComposeError::Failed {
+        args: full_args(project, args),
+        code: output.code,
+        stderr: output.stderr,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    use serde_json::json;
+
+    use super::*;
+
+    const BANNER: &str =
+        "Emulate Docker CLI using podman. Create /etc/containers/nodocker to quiet msg.";
+
+    fn project(dir: &Path, services: serde_json::Value) -> ComposeProject {
+        let services: BTreeMap<String, serde_json::Value> =
+            serde_json::from_value(services).unwrap();
+        ComposeProject {
+            name: "coxia-shared".to_string(),
+            file: dir.join("compose/coxia-shared.json"),
+            services,
+        }
+    }
+
+    fn read(file: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    }
+
+    fn fake_docker(dir: &Path, code: i32) -> Command {
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = bin.join("docker");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho '{BANNER}' >&2\necho \"$@\"\necho 'Error response from daemon: port is already allocated' >&2\nexit {code}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = Command::new("docker");
+        command.env("PATH", &bin);
+        command
+    }
+
+    fn file_arg(project: &ComposeProject) -> String {
+        project.file.display().to_string()
+    }
+
+    #[test]
+    fn volume_names_are_prefixed_and_declared() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(
+            dir.path(),
+            json!({
+                "pg": { "image": "postgres", "volumes": [
+                    "data:/var/lib/postgresql",
+                    "data:/backup:ro",
+                    "./init:/docker-entrypoint-initdb.d",
+                    "/srv/x:/x",
+                    "/anonymous",
+                ] },
+                "kc": { "image": "keycloak", "volumes": ["data:/opt/keycloak/data"] },
+                "plain": { "image": "busybox" },
+            }),
+        );
+        project.write().unwrap();
+        let doc = read(&project.file);
+        assert_eq!(
+            doc["services"]["pg"]["volumes"],
+            json!([
+                "pg-data:/var/lib/postgresql",
+                "pg-data:/backup:ro",
+                "./init:/docker-entrypoint-initdb.d",
+                "/srv/x:/x",
+                "/anonymous",
+            ])
+        );
+        assert_eq!(
+            doc["services"]["kc"]["volumes"],
+            json!(["kc-data:/opt/keycloak/data"])
+        );
+        assert_eq!(doc["volumes"], json!({ "kc-data": {}, "pg-data": {} }));
+        assert_eq!(doc["services"]["plain"], json!({ "image": "busybox" }));
+    }
+
+    #[test]
+    fn an_opened_project_writes_back_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = project(
+            dir.path(),
+            json!({ "pg": { "image": "postgres", "volumes": ["data:/var/lib/postgresql"] } }),
+        );
+        first.write().unwrap();
+        let written = std::fs::read_to_string(&first.file).unwrap();
+        let reopened = ComposeProject::open(dir.path(), "coxia-shared").unwrap();
+        assert_eq!(reopened.file, first.file);
+        reopened.write().unwrap();
+        assert_eq!(std::fs::read_to_string(&first.file).unwrap(), written);
+        let mode = std::fs::metadata(&first.file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_project_never_written_has_no_services() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = ComposeProject::open(dir.path(), "coxia-e").unwrap();
+        assert_eq!(project.file, dir.path().join("compose/coxia-e.json"));
+        assert!(project.services.is_empty());
+    }
+
+    #[test]
+    fn project_names_are_shared_or_per_env() {
+        let service = |shared| ServiceDef {
+            name: "pg".to_string(),
+            origin: PathBuf::new(),
+            kind: "postgres".to_string(),
+            shared,
+            keep: false,
+            options: mlua::Lua::new().create_table().unwrap(),
+        };
+        assert_eq!(project_name(&service(true), "a:b.c"), "coxia-shared");
+        assert_eq!(project_name(&service(false), "a:b.c"), "coxia-a-b-c");
+    }
+
+    #[tokio::test]
+    async fn failed_compose_error_contains_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path(), json!({}));
+        let err = checked(fake_docker(dir.path(), 1), &project, &["up", "-d", "pg"])
+            .await
+            .unwrap_err();
+        let ComposeError::Failed { args, code, stderr } = &err else {
+            panic!("{err}");
+        };
+        assert_eq!(*code, 1);
+        assert_eq!(
+            args,
+            &[
+                "compose",
+                "-p",
+                "coxia-shared",
+                "-f",
+                &file_arg(&project),
+                "up",
+                "-d",
+                "pg"
+            ]
+        );
+        assert!(stderr.contains("port is already allocated"), "{stderr}");
+        let message = err.to_string();
+        assert!(message.contains("port is already allocated"), "{message}");
+        assert!(message.contains("up -d pg"), "{message}");
+        assert!(message.contains("code 1"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn banner_on_stderr_with_exit_0_is_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path(), json!({}));
+        let output = checked(fake_docker(dir.path(), 0), &project, &["stop", "pg"])
+            .await
+            .unwrap();
+        assert_eq!(output.code, 0);
+        assert_eq!(
+            output.stdout,
+            format!(
+                "compose -p coxia-shared -f {} stop pg\n",
+                file_arg(&project)
+            )
+        );
+        assert!(output.stderr.contains(BANNER));
+    }
+}
