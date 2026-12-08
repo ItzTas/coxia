@@ -3,6 +3,7 @@ mod commands;
 use clap::{Parser, Subcommand};
 
 use crate::error::Error;
+use commands::allow_cmd::{AllowArgs, allow_cmd, deny_cmd};
 use commands::logpipe_cmd::{LogpipeArgs, logpipe_cmd};
 use commands::plugins_cmd::{PluginsArgs, plugins_cmd};
 
@@ -24,6 +25,10 @@ enum Command {
     Logpipe(LogpipeArgs),
     /// List the loaded plugins and what they provide
     Plugins(PluginsArgs),
+    /// Trust a repository configuration file
+    Allow(AllowArgs),
+    /// Withdraw trust from a repository configuration file
+    Deny(AllowArgs),
 }
 
 pub fn run() -> i32 {
@@ -45,6 +50,8 @@ fn execute(cli: Cli) -> Result<(), Error> {
         match cli.command {
             Some(Command::Logpipe(args)) => logpipe_cmd(args).await,
             Some(Command::Plugins(args)) => plugins_cmd(&cli.app_args, args).await,
+            Some(Command::Allow(args)) => allow_cmd(&cli.app_args, args).await,
+            Some(Command::Deny(args)) => deny_cmd(&cli.app_args, args).await,
             None => Ok(()),
         }
     })

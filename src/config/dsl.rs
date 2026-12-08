@@ -140,6 +140,15 @@ pub async fn evaluate_file(lua: &Lua, path: &Path, sink: &Declarations) -> Resul
         file: path.to_path_buf(),
         source,
     })?;
+    evaluate_source(lua, path, &code, sink).await
+}
+
+pub async fn evaluate_source(
+    lua: &Lua,
+    path: &Path,
+    code: &str,
+    sink: &Declarations,
+) -> Result<(), ConfigError> {
     let lua_error = |source| ConfigError::Lua {
         file: path.to_path_buf(),
         source,

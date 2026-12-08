@@ -15,6 +15,8 @@ pub enum Error {
     Plugin(#[from] crate::plugins::PluginError),
     #[error(transparent)]
     Config(#[from] crate::config::ConfigError),
+    #[error(transparent)]
+    Trust(#[from] crate::trust::TrustError),
 }
 
 impl Error {
@@ -28,6 +30,8 @@ impl Error {
             Error::Plugin(crate::plugins::PluginError::Call { .. }) => 1,
             Error::Plugin(_) => 2,
             Error::Config(_) => 2,
+            Error::Trust(crate::trust::TrustError::Untrusted { .. }) => 2,
+            Error::Trust(_) => 1,
         }
     }
 }
