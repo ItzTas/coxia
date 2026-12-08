@@ -5,6 +5,8 @@ pub enum Error {
     Usage(String),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Paths(#[from] crate::paths::PathsError),
 }
 
 impl Error {
@@ -12,6 +14,7 @@ impl Error {
         match self {
             Error::Usage(_) => 2,
             Error::Io(_) => 1,
+            Error::Paths(_) => 2,
         }
     }
 }
