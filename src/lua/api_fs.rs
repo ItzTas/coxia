@@ -4,6 +4,8 @@ use mlua::{Lua, Table};
 
 use super::{LuaCtx, require_running};
 
+const MAX_LINK_HOPS: usize = 40;
+
 fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -18,22 +20,37 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
-fn normalize(path: &Path) -> PathBuf {
-    let clean = lexical(path);
-    let mut existing = clean.as_path();
+fn follow_links(path: &Path) -> PathBuf {
+    let mut current = lexical(path);
+    for _ in 0..MAX_LINK_HOPS {
+        let Ok(next) = std::fs::read_link(&current) else {
+            break;
+        };
+        current = match current.parent() {
+            Some(parent) => lexical(&parent.join(next)),
+            None => lexical(&next),
+        };
+    }
+    current
+}
+
+fn normalize(path: &Path) -> std::io::Result<PathBuf> {
+    let target = follow_links(path);
+    let mut existing = target.as_path();
     let mut tail = Vec::new();
-    while !existing.exists() {
+    while existing.symlink_metadata().is_err() {
         let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
-            return clean;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "no folder above it exists",
+            ));
         };
         tail.push(name);
         existing = parent;
     }
-    let mut resolved = existing
-        .canonicalize()
-        .unwrap_or_else(|_| existing.to_path_buf());
+    let mut resolved = existing.canonicalize()?;
     resolved.extend(tail.iter().rev());
-    resolved
+    Ok(resolved)
 }
 
 pub(super) fn checked_path(lua: &Lua, raw: &str) -> mlua::Result<PathBuf> {
@@ -49,7 +66,9 @@ pub(super) fn checked_in_config(lua: &Lua, raw: &str) -> mlua::Result<PathBuf> {
     checked_target(lua, raw, normalize(&base.join(raw)))
 }
 
-fn checked_target(lua: &Lua, raw: &str, target: PathBuf) -> mlua::Result<PathBuf> {
+fn checked_target(lua: &Lua, raw: &str, target: std::io::Result<PathBuf>) -> mlua::Result<PathBuf> {
+    let target = target
+        .map_err(|err| mlua::Error::external(format!("coxia.fs: cannot resolve {raw}: {err}")))?;
     let ctx = lua
         .app_data_ref::<LuaCtx>()
         .ok_or_else(|| mlua::Error::external("missing Lua context"))?;
@@ -57,7 +76,7 @@ fn checked_target(lua: &Lua, raw: &str, target: PathBuf) -> mlua::Result<PathBuf
         .allowed_roots
         .borrow()
         .iter()
-        .any(|root| target.starts_with(normalize(root)));
+        .any(|root| normalize(root).is_ok_and(|root| target.starts_with(root)));
     if allowed {
         return Ok(target);
     }
@@ -138,6 +157,45 @@ mod tests {
             err.to_string()
                 .contains("is outside the folders Coxia may touch")
         );
+    }
+
+    #[tokio::test]
+    async fn fs_write_through_a_dangling_link_to_outside_is_refused() {
+        let (lua, dir) = running_runtime();
+        let outside = dir.path().join("outside.txt");
+        let link = dir.path().join("config/link.txt");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        lua.globals()
+            .set("target", link.display().to_string())
+            .unwrap();
+        let err = lua
+            .load(r#"coxia.fs.write(target, "x")"#)
+            .exec_async()
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("is outside the folders Coxia may touch"),
+            "{err}"
+        );
+        assert!(!outside.exists());
+    }
+
+    #[tokio::test]
+    async fn fs_write_through_a_dangling_link_inside_creates_its_target() {
+        let (lua, dir) = running_runtime();
+        let real = dir.path().join("config/real.txt");
+        let link = dir.path().join("config/link.txt");
+        std::os::unix::fs::symlink("real.txt", &link).unwrap();
+        lua.globals()
+            .set("target", link.display().to_string())
+            .unwrap();
+        lua.load(r#"coxia.fs.write(target, "x")"#)
+            .exec_async()
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "x");
+        assert!(link.symlink_metadata().unwrap().is_symlink());
     }
 
     #[tokio::test]
