@@ -199,7 +199,7 @@ Commands that take an `ENV` pick the env this way when you omit it: the envs who
 | `coxia list [GROUP] [--here] [--format NAME] [--json]` | Lists env names. `--here` keeps envs that apply to the current directory. `--format` renders through a format and cannot be combined with `--json`. |
 | `coxia plugins [--json]` | Lists loaded plugins and what each provides. |
 | `coxia exclude [--json]` | Adds `.coxia.lua` and the env files of this repository's processes to its `.git/info/exclude`, and prints what it added. Exits 2 outside a git repository. |
-| `coxia allow [PATH] [--json]` | Trusts a `.coxia.lua` (default: the nearest one above the current directory). |
+| `coxia allow [PATH] [--json]` | Trusts a `.coxia.lua` (default: the nearest one above the current directory). Exits 2 when the file does not exist. |
 | `coxia deny [PATH] [--json]` | Withdraws that trust. |
 
 Every `--json` output is a single JSON document with `"version": 1`, except `logs --json`, which prints one document per line. Shapes are in [docs/json-output.md](docs/json-output.md).

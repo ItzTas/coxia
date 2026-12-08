@@ -14,6 +14,8 @@ const TRUST_VERSION: u32 = 1;
 pub enum TrustError {
     #[error("{} is not trusted, run `coxia allow {}` to trust it", .path.display(), .path.display())]
     Untrusted { path: PathBuf },
+    #[error("{} does not exist, so there is nothing to trust", .path.display())]
+    Missing { path: PathBuf },
     #[error("{}: {source}", .file.display())]
     Io {
         file: PathBuf,
@@ -83,9 +85,14 @@ impl TrustStore {
     }
 
     pub fn allow(&mut self, path: &Path) -> Result<(), TrustError> {
-        let content = std::fs::read(path).map_err(|source| TrustError::Io {
-            file: path.to_path_buf(),
-            source,
+        let content = std::fs::read(path).map_err(|source| match source.kind() {
+            std::io::ErrorKind::NotFound => TrustError::Missing {
+                path: path.to_path_buf(),
+            },
+            _ => TrustError::Io {
+                file: path.to_path_buf(),
+                source,
+            },
         })?;
         self.files.insert(key(path), content_hash(&content));
         self.save()

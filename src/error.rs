@@ -94,6 +94,7 @@ impl Error {
             Error::Plugin(_) => 2,
             Error::Config(_) => 2,
             Error::Trust(crate::trust::TrustError::Untrusted { .. }) => 2,
+            Error::Trust(crate::trust::TrustError::Missing { .. }) => 2,
             Error::Trust(_) => 1,
             Error::State(_) => 1,
             Error::Select(_) => 2,

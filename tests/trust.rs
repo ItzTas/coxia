@@ -102,6 +102,17 @@ fn allow_outside_a_repository_exits_2() {
 }
 
 #[test]
+fn allow_of_a_missing_file_exits_2_naming_it() {
+    let repo = repo(REPO_LUA);
+    let missing = repo.dir.join("gone.lua");
+    let out = repo.run(&["allow", missing.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let message = String::from_utf8_lossy(&out.stderr);
+    assert!(message.contains(missing.to_str().unwrap()), "{message}");
+    assert!(message.contains("does not exist"), "{message}");
+}
+
+#[test]
 fn editing_an_allowed_file_needs_a_new_allow() {
     let repo = repo(REPO_LUA);
     repo.allow(&repo.file());
