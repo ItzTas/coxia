@@ -7,6 +7,8 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Paths(#[from] crate::paths::PathsError),
+    #[error(transparent)]
+    Schema(#[from] crate::schema::SchemaError),
 }
 
 impl Error {
@@ -15,6 +17,7 @@ impl Error {
             Error::Usage(_) => 2,
             Error::Io(_) => 1,
             Error::Paths(_) => 2,
+            Error::Schema(_) => 2,
         }
     }
 }
