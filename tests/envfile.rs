@@ -168,25 +168,33 @@ fn env_file_outside_a_repository_is_written() {
 }
 
 #[test]
-fn env_file_quotes_values_with_spaces() {
+fn env_file_quotes_only_values_that_need_it() {
     let (_dir, root) = repo();
     let values = vars(&[
         ("BARE", "http://h:1/a-b@c_d.e"),
         ("EMPTY", ""),
+        ("SPACE", "hello world"),
+        ("APOSTROPHE", "it's"),
+        ("LINES", "x\ny"),
+        ("DOLLAR", "Pa$$w0rd"),
+        ("TICK", "a`id`b"),
         ("QUOTE", "a \"b\""),
         ("SLASH", "a\\b"),
-        ("SPACE", "hello world"),
-        ("LINES", "x\ny"),
+        ("MIXED", "it's $HOME"),
     ]);
     write_env_files(&process(&root, &[".env"]), &values).unwrap();
     let expected = [
         HEADER,
+        "APOSTROPHE=\"it's\"",
         "BARE=http://h:1/a-b@c_d.e",
+        "DOLLAR='Pa$$w0rd'",
         "EMPTY=",
         "LINES=\"x\\ny\"",
-        "QUOTE=\"a \\\"b\\\"\"",
-        "SLASH=\"a\\\\b\"",
+        "MIXED='it'\\''s $HOME'",
+        "QUOTE='a \"b\"'",
+        "SLASH='a\\b'",
         "SPACE=\"hello world\"",
+        "TICK='a`id`b'",
         "",
     ]
     .join("\n");
@@ -194,6 +202,28 @@ fn env_file_quotes_values_with_spaces() {
         std::fs::read_to_string(root.join(".env")).unwrap(),
         expected
     );
+}
+
+#[test]
+fn env_file_values_survive_sourcing_by_sh() {
+    let (_dir, root) = repo();
+    let cases = [
+        ("DOLLAR", "Pa$$w0rd"),
+        ("TICK", "a`id`b"),
+        ("APOSTROPHE", "it's"),
+        ("MIXED", "it's $HOME \"q\" a\\b `x`"),
+    ];
+    write_env_files(&process(&root, &[".env"]), &vars(&cases)).unwrap();
+    for (key, value) in cases {
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("set -a; . ./.env; printf %s \"${key}\""))
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{key}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), value, "{key}");
+    }
 }
 
 #[test]

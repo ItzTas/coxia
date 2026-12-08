@@ -137,11 +137,10 @@ fn render_value(value: &str) -> String {
     if is_bare(value) {
         return value.to_string();
     }
-    let escaped = value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n");
-    format!("\"{escaped}\"")
+    if value.contains(['$', '`', '"', '\\']) {
+        return format!("'{}'", value.replace('\'', "'\\''"));
+    }
+    format!("\"{}\"", value.replace('\n', "\\n"))
 }
 
 fn render_lines(vars: &BTreeMap<String, String>) -> String {
