@@ -9,7 +9,7 @@ mod api_render;
 mod api_wait;
 pub mod proc;
 #[cfg(test)]
-mod test_support;
+pub mod test_support;
 mod types;
 
 use std::cell::RefCell;
@@ -20,7 +20,7 @@ use crate::paths::Paths;
 
 pub use types::{LuaCtx, Phase};
 
-const API_VERSION: i64 = 1;
+pub const API_VERSION: i64 = 1;
 
 pub fn new_runtime(paths: &Paths) -> mlua::Result<Lua> {
     let lua = Lua::new();
@@ -47,6 +47,11 @@ pub fn new_runtime(paths: &Paths) -> mlua::Result<Lua> {
     coxia.set("wait", api_wait::install(&lua)?)?;
     coxia.set("fs", api_fs::install(&lua)?)?;
     coxia.set("hash", api_hash::install(&lua)?)?;
+    coxia.set("schema", crate::schema::install(&lua)?)?;
+    coxia.set(
+        "plugin",
+        lua.create_function(|_, decl: mlua::Table| Ok(decl))?,
+    )?;
     lua.globals().set("coxia", coxia)?;
     Ok(lua)
 }

@@ -4,10 +4,16 @@ use clap::{Parser, Subcommand};
 
 use crate::error::Error;
 use commands::logpipe_cmd::{LogpipeArgs, logpipe_cmd};
+use commands::plugins_cmd::{PluginsArgs, plugins_cmd};
+
+#[derive(Debug, Clone, Default, clap::Args)]
+pub struct AppArgs {}
 
 #[derive(Debug, Parser)]
 #[command(name = "coxia", version)]
 pub struct Cli {
+    #[command(flatten)]
+    app_args: AppArgs,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -16,6 +22,8 @@ pub struct Cli {
 enum Command {
     #[command(name = "__logpipe", hide = true)]
     Logpipe(LogpipeArgs),
+    /// List the loaded plugins and what they provide
+    Plugins(PluginsArgs),
 }
 
 pub fn run() -> i32 {
@@ -36,6 +44,7 @@ fn execute(cli: Cli) -> Result<(), Error> {
     runtime.block_on(async {
         match cli.command {
             Some(Command::Logpipe(args)) => logpipe_cmd(args).await,
+            Some(Command::Plugins(args)) => plugins_cmd(&cli.app_args, args).await,
             None => Ok(()),
         }
     })
