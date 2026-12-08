@@ -22,6 +22,9 @@ pub fn copy<R: BufRead, L: Write, T: Write>(
         }
         if raw.last() == Some(&b'\n') {
             raw.pop();
+            if raw.last() == Some(&b'\r') {
+                raw.pop();
+            }
         }
         let line = String::from_utf8_lossy(&raw);
         writeln!(log, "{} {line}", unix_millis())?;
@@ -51,11 +54,11 @@ mod tests {
         let mut log = Vec::new();
         let mut out = Vec::new();
         copy(&b"one\r\ntwo"[..], &mut log, Some(&mut out)).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), "one\r\ntwo\n");
+        assert_eq!(String::from_utf8(out).unwrap(), "one\ntwo\n");
         let text = String::from_utf8(log).unwrap();
         let lines: Vec<&str> = text.split_terminator('\n').collect();
         assert_eq!(lines.len(), 2);
-        assert!(lines[0].ends_with(" one\r"));
+        assert!(lines[0].ends_with(" one"));
         assert!(lines[1].ends_with(" two"));
     }
 

@@ -80,19 +80,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn identify_describes_a_live_process_and_nothing_else() {
+    async fn identify_describes_a_group_leader_and_nothing_else() {
+        use std::os::unix::process::CommandExt;
         let (lua, _dir) = running_runtime();
-        lua.globals().set("pid", std::process::id() as i64).unwrap();
-        let (own, ticks_match, missing): (bool, bool, bool) = lua
+        let mut leader = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut member = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        lua.globals().set("leader", leader.id() as i64).unwrap();
+        lua.globals().set("member", member.id() as i64).unwrap();
+        let (is_leader, ticks, member_is_nil, missing): (bool, bool, bool, bool) = lua
             .load(
                 r#"
-                local h = coxia.proc.identify(pid)
-                return h.pgid == pid, h.start_ticks > 0, coxia.proc.identify(2147483000) == nil
+                local h = coxia.proc.identify(leader)
+                return h.pgid == leader, h.start_ticks > 0,
+                    coxia.proc.identify(member) == nil, coxia.proc.identify(2147483000) == nil
                 "#,
             )
             .eval_async()
             .await
             .unwrap();
-        assert!(own && ticks_match && missing);
+        let _ = leader.kill();
+        let _ = member.kill();
+        let _ = leader.wait();
+        let _ = member.wait();
+        assert!(is_leader && ticks && member_is_nil && missing);
     }
 }
