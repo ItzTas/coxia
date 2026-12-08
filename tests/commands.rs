@@ -82,6 +82,7 @@ fn unknown_plugin_command_exits_2() {
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     let message = stderr(&out);
     assert!(message.contains("unknown command `wave now`"), "{message}");
+    assert!(message.contains("coxia --help"), "{message}");
     for name in ["greet", "greet loud", "greet fail"] {
         assert!(message.contains(name), "{message}");
     }
@@ -115,4 +116,37 @@ fn help_has_no_plugin_section_when_loading_fails() {
     let out = sandbox.coxia(&["--help"]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(!stdout(&out).contains("Plugin commands:"));
+}
+
+#[test]
+fn the_help_subcommand_lists_plugin_commands_too() {
+    let sandbox = Sandbox::new();
+    write_plugin(&sandbox, GREETER);
+    let out = sandbox.coxia(&["help"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("Plugin commands:"));
+    assert!(stdout(&out).contains("greet loud"));
+}
+
+#[test]
+fn a_command_named_like_a_builtin_subcommand_is_refused() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(r#"command "up now" { help = "x", run = function() end }"#);
+    let out = sandbox.coxia(&["list"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    let message = stderr(&out);
+    assert!(message.contains("up now"), "{message}");
+    assert!(message.contains("config"), "{message}");
+
+    let sandbox = Sandbox::new();
+    write_plugin(
+        &sandbox,
+        r#"return coxia.plugin { name = "greeter", api = 1,
+  commands = { ["logs tail"] = { help = "x", run = function() end } } }"#,
+    );
+    let out = sandbox.coxia(&["list"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    let message = stderr(&out);
+    assert!(message.contains("logs tail"), "{message}");
+    assert!(message.contains("greeter"), "{message}");
 }

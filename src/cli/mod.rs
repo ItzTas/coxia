@@ -53,6 +53,15 @@ enum Command {
     External(Vec<String>),
 }
 
+pub fn builtin_command_names() -> Vec<String> {
+    let mut names: Vec<String> = Cli::command()
+        .get_subcommands()
+        .map(|command| command.get_name().to_string())
+        .collect();
+    names.push("help".to_string());
+    names
+}
+
 fn help_requested() -> bool {
     let first = std::env::args().nth(1);
     matches!(first.as_deref(), Some("-h" | "--help" | "help"))

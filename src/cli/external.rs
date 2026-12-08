@@ -47,7 +47,7 @@ fn longest_match<'a>(
 fn unknown(commands: &BTreeMap<&str, &CommandImpl>, words: &[String]) -> Error {
     let known = commands.keys().copied().collect::<Vec<_>>().join(", ");
     Error::Usage(format!(
-        "unknown command `{}`, known commands: {}",
+        "unknown command `{}`, known commands: {}; run `coxia --help` for the rest",
         words.join(" "),
         if known.is_empty() { "none" } else { &known }
     ))
@@ -79,15 +79,18 @@ pub async fn external_cmd(_app_args: &AppArgs, words: Vec<String>) -> Result<(),
     Ok(())
 }
 
-async fn load_help() -> Result<String, Error> {
+async fn load_help() -> Result<Option<String>, Error> {
     let app = App::load(std::env::current_dir()?, UntrustedMode::Skip).await?;
     let commands = collect(&app)?;
+    if commands.is_empty() {
+        return Ok(None);
+    }
     let width = commands.keys().map(|name| name.len()).max().unwrap_or(0);
     let lines: Vec<String> = commands
         .iter()
         .map(|(name, command)| format!("  {name:<width$}  {} ({})", command.help, command.plugin))
         .collect();
-    Ok(format!("Plugin commands:\n{}", lines.join("\n")))
+    Ok(Some(format!("Plugin commands:\n{}", lines.join("\n"))))
 }
 
 pub fn help_section() -> Option<String> {
@@ -95,8 +98,5 @@ pub fn help_section() -> Option<String> {
         .enable_all()
         .build()
         .ok()?;
-    runtime
-        .block_on(load_help())
-        .ok()
-        .filter(|text| text.contains('\n'))
+    runtime.block_on(load_help()).ok().flatten()
 }

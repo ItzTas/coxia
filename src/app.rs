@@ -129,6 +129,7 @@ impl App {
         }
         let (decls, skipped) = (loader.decls, loader.skipped);
         let config = build_config(decls, &registry, &paths)?;
+        reject_builtin_commands(&registry, &config)?;
         allow_process_paths(&lua, &config);
         register_services(&lua, &config);
         Ok(App {
@@ -140,6 +141,21 @@ impl App {
             cwd,
         })
     }
+}
+
+fn reject_builtin_commands(registry: &PluginRegistry, config: &Config) -> Result<(), Error> {
+    let builtin = crate::cli::builtin_command_names();
+    let commands = registry.commands.iter().chain(&config.commands);
+    for (name, command) in commands {
+        let first = name.split_whitespace().next().unwrap_or_default();
+        if builtin.iter().any(|reserved| reserved == first) {
+            return Err(Error::Usage(format!(
+                "command `{name}` from `{}` starts with the built-in subcommand `{first}`, so it could never run",
+                command.plugin
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn register_services(lua: &Lua, config: &Config) {
