@@ -376,6 +376,29 @@ fn a_failed_node_ends_up_without_waiting_for_the_others() {
 }
 
 #[test]
+fn a_node_whose_vars_resolve_after_a_sibling_failed_never_starts() {
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    let path = dir(&sandbox);
+    sandbox.write_config(&format!(
+        r#"env "e" {{ processes = {{
+  bad = {{ path = "{path}", run = "echo boom; exit 3", ready = {{ log = "never", timeout = 10 }} }},
+  late = {{
+    path = "{path}", run = "echo ready; sleep 300", ready = {{ log = "ready", timeout = 10 }},
+    vars = function() coxia.exec({{ "sleep", "2" }}) return {{}} end,
+  }},
+}} }}"#
+    ));
+    let out = sandbox.coxia(&["up", "e"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("process:bad@e"), "{}", stderr(&out));
+    let text = std::fs::read_to_string(state_dir(&sandbox).join("envs/e.json")).unwrap();
+    let state: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(state["nodes"].get("late").is_none(), "{state}");
+    assert!(!state_dir(&sandbox).join("logs/e/late.log").exists());
+}
+
+#[test]
 fn up_twice_keeps_running_processes() {
     let sandbox = Sandbox::new();
     let _cleanup = Cleanup(&sandbox);

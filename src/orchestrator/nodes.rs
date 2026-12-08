@@ -594,6 +594,13 @@ impl Run<'_> {
         Ok(Some((runner, node.handle, ready)))
     }
 
+    fn unless_cancelled(&self) -> Result<(), Failure> {
+        if *self.cancel.borrow() {
+            return Err(Failure::Cancelled);
+        }
+        Ok(())
+    }
+
     async fn start(
         &self,
         runners: &Runners<'_>,
@@ -602,11 +609,10 @@ impl Run<'_> {
         runner: &str,
         log: &Path,
     ) -> Result<serde_json::Value, Failure> {
-        if *self.cancel.borrow() {
-            return Err(Failure::Cancelled);
-        }
+        self.unless_cancelled()?;
         let exports = self.exports.borrow().clone();
         let vars = vars::resolve(self.app, &exports, env_def, def).await?;
+        self.unless_cancelled()?;
         write_env_files(def, &vars)?;
         rotate_log(log)?;
         let proc = self.app.lua.create_table()?;
