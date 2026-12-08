@@ -20,6 +20,7 @@ impl Paths {
         let dir = |key: &str, fallback: &str| {
             non_empty(key)
                 .map(PathBuf::from)
+                .filter(|dir| dir.is_absolute())
                 .unwrap_or_else(|| home.join(fallback))
                 .join("coxia")
         };
@@ -84,15 +85,25 @@ mod tests {
     }
 
     #[test]
-    fn empty_xdg_value_counts_as_unset() {
-        let paths = Paths::from_vars(vars(&[
-            ("HOME", "/h"),
-            ("XDG_CONFIG_HOME", ""),
-            ("XDG_STATE_HOME", ""),
-        ]))
-        .unwrap();
-        assert_eq!(paths.config_dir, PathBuf::from("/h/.config/coxia"));
-        assert_eq!(paths.state_dir, PathBuf::from("/h/.local/state/coxia"));
+    fn empty_or_relative_xdg_values_count_as_unset() {
+        for value in ["", "relative/dir"] {
+            let paths = Paths::from_vars(vars(&[
+                ("HOME", "/h"),
+                ("XDG_CONFIG_HOME", value),
+                ("XDG_STATE_HOME", value),
+            ]))
+            .unwrap();
+            assert_eq!(
+                paths.config_dir,
+                PathBuf::from("/h/.config/coxia"),
+                "{value:?}"
+            );
+            assert_eq!(
+                paths.state_dir,
+                PathBuf::from("/h/.local/state/coxia"),
+                "{value:?}"
+            );
+        }
     }
 
     #[test]
