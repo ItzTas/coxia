@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-use crate::config::ServiceDef;
+use crate::config::{SHARED_SLUG, ServiceDef, env_slug};
 use crate::state::{StateError, check_name, read_json, write_json};
 
 pub use ps::parse_ps;
@@ -33,11 +33,11 @@ fn prefix() -> String {
 }
 
 pub fn shared_project() -> String {
-    format!("{}-shared", prefix())
+    format!("{}-{SHARED_SLUG}", prefix())
 }
 
 pub fn env_project(env: &str) -> String {
-    format!("{}-{}", prefix(), env.replace([':', '.'], "-"))
+    format!("{}-{}", prefix(), env_slug(env))
 }
 
 pub fn project_name(service: &ServiceDef, env: &str) -> String {

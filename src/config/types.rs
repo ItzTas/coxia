@@ -119,6 +119,23 @@ pub enum ConfigError {
         .file.display()
     )]
     BadEnvName { name: String, file: PathBuf },
+    #[error(
+        "{}: env name `{name}` is reserved for the compose project of shared services",
+        .file.display()
+    )]
+    ReservedEnvName { name: String, file: PathBuf },
+    #[error(
+        "envs `{first}` ({}) and `{second}` ({}) both map to `{}`, so they would share a compose project and a tmux session; rename one",
+        .first_file.display(),
+        .second_file.display(),
+        super::parse::env_slug(.first)
+    )]
+    EnvNameClash {
+        first: String,
+        first_file: PathBuf,
+        second: String,
+        second_file: PathBuf,
+    },
     #[error("env `{env}`: applies pattern `{pattern}` is not a valid glob: {source}")]
     BadGlob {
         env: String,

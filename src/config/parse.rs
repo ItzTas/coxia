@@ -6,7 +6,7 @@ use mlua::{Function, Table, Value};
 
 use super::constants::{
     CONFIG_PLUGIN, DEFAULT_READY_TIMEOUT_SECS, DEFAULT_RUNNER, DEFAULT_STOP_GRACE_SECS, ENV_KEYS,
-    HOOK_EVENTS, USE_KEY,
+    HOOK_EVENTS, SHARED_SLUG, USE_KEY,
 };
 use super::dsl::{Declarations, RawDecl};
 use super::types::{
@@ -188,6 +188,32 @@ fn valid_env_name(name: &str) -> bool {
     };
     let head = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
     head(first) && chars.all(|c| head(c) || matches!(c, '.' | '_' | ':' | '-'))
+}
+
+pub fn env_slug(name: &str) -> String {
+    name.replace([':', '.'], "-")
+}
+
+fn check_env_slugs(envs: &BTreeMap<&str, &RawDecl>) -> Result<(), ConfigError> {
+    let mut seen: BTreeMap<String, &RawDecl> = BTreeMap::new();
+    for decl in envs.values() {
+        let mapped = env_slug(&decl.name);
+        if mapped == SHARED_SLUG {
+            return Err(ConfigError::ReservedEnvName {
+                name: decl.name.clone(),
+                file: decl.origin.clone(),
+            });
+        }
+        if let Some(first) = seen.insert(mapped, decl) {
+            return Err(ConfigError::EnvNameClash {
+                first: first.name.clone(),
+                first_file: first.origin.clone(),
+                second: decl.name.clone(),
+                second_file: decl.origin.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn index<'a>(
@@ -678,6 +704,7 @@ pub fn build_config(
     }
     let env_decls = index("env", &raw.envs)?;
     check_namespaces(registry, &raw.services, &raw.envs)?;
+    check_env_slugs(&env_decls)?;
     let env_names: BTreeSet<String> = env_decls.keys().map(|name| name.to_string()).collect();
     let ctx = Ctx {
         registry,
@@ -818,6 +845,20 @@ mod tests {
     async fn bad_env_name_is_rejected() {
         let text = failure(r#"env "Gestao" {}"#).await;
         assert!(text.contains("`Gestao`"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn envs_mapping_to_the_same_name_are_rejected_naming_both() {
+        let fixture = Fixture::new().await;
+        let err = fixture
+            .build_one(r#"env "m.n" {} env "m-n" {}"#)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::EnvNameClash { .. }), "{err}");
+        let text = err.to_string();
+        assert!(text.contains("`m.n`"), "{text}");
+        assert!(text.contains("`m-n`"), "{text}");
+        assert!(text.contains("both map to `m-n`"), "{text}");
     }
 
     #[tokio::test]

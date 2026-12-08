@@ -611,7 +611,7 @@ env "plugin-probe" { requires = { "svc" }, processes = {} }"#,
 }
 
 #[test]
-fn env_named_shared_can_come_up() {
+fn an_env_named_shared_is_a_config_error() {
     let sandbox = Sandbox::new();
     let _cleanup = Cleanup(&sandbox);
     sandbox.write_config(&format!(
@@ -619,7 +619,12 @@ fn env_named_shared_can_come_up() {
         sleeper(&sandbox, "")
     ));
     let out = sandbox.coxia(&["up", "shared"]);
-    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("env name `shared` is reserved"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[test]
