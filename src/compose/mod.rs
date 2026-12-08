@@ -61,10 +61,38 @@ pub fn escape_dollars(value: Value) -> Value {
     }
 }
 
-fn named_volume(entry: &str) -> Option<(&str, &str)> {
+fn is_named(source: &str) -> bool {
+    source.starts_with(|c: char| c.is_ascii_alphanumeric()) && !source.contains('/')
+}
+
+fn owned(own: &str, name: &str) -> String {
+    match name.starts_with(own) {
+        true => name.to_string(),
+        false => format!("{own}{name}"),
+    }
+}
+
+fn rename_short(entry: &str, own: &str) -> Option<(Value, String)> {
     let (name, rest) = entry.split_once(':')?;
-    let named = name.starts_with(|c: char| c.is_ascii_alphanumeric()) && !name.contains('/');
-    named.then_some((name, rest))
+    if !is_named(name) {
+        return None;
+    }
+    let name = owned(own, name);
+    Some((Value::String(format!("{name}:{rest}")), name))
+}
+
+fn rename_long(entry: &Value, own: &str) -> Option<(Value, String)> {
+    if entry.get("type")?.as_str()? != "volume" {
+        return None;
+    }
+    let source = entry.get("source")?.as_str()?;
+    if !is_named(source) {
+        return None;
+    }
+    let name = owned(own, source);
+    let mut renamed = entry.clone();
+    renamed["source"] = Value::String(name.clone());
+    Some((renamed, name))
 }
 
 fn prefix_volumes(service: &str, definition: &mut Value, declared: &mut BTreeSet<String>) {
@@ -73,14 +101,14 @@ fn prefix_volumes(service: &str, definition: &mut Value, declared: &mut BTreeSet
     };
     let own = format!("{service}-");
     for volume in volumes {
-        let Some((name, rest)) = volume.as_str().and_then(named_volume) else {
+        let renamed = match volume.as_str() {
+            Some(entry) => rename_short(entry, &own),
+            None => rename_long(volume, &own),
+        };
+        let Some((entry, name)) = renamed else {
             continue;
         };
-        let name = match name.starts_with(&own) {
-            true => name.to_string(),
-            false => format!("{own}{name}"),
-        };
-        *volume = Value::String(format!("{name}:{rest}"));
+        *volume = entry;
         declared.insert(name);
     }
 }
@@ -368,8 +396,13 @@ mod tests {
                     "data:/var/lib/postgresql",
                     "data:/backup:ro",
                     "./init:/docker-entrypoint-initdb.d",
+                    "init/sql:/x",
                     "/srv/x:/x",
                     "/anonymous",
+                    { "type": "volume", "source": "logs", "target": "/logs" },
+                    { "type": "volume", "source": "pg-wal", "target": "/wal" },
+                    { "type": "volume", "target": "/scratch" },
+                    { "type": "bind", "source": "conf", "target": "/conf" },
                 ] },
                 "kc": { "image": "keycloak", "volumes": ["data:/opt/keycloak/data"] },
                 "plain": { "image": "busybox" },
@@ -383,15 +416,23 @@ mod tests {
                 "pg-data:/var/lib/postgresql",
                 "pg-data:/backup:ro",
                 "./init:/docker-entrypoint-initdb.d",
+                "init/sql:/x",
                 "/srv/x:/x",
                 "/anonymous",
+                { "type": "volume", "source": "pg-logs", "target": "/logs" },
+                { "type": "volume", "source": "pg-wal", "target": "/wal" },
+                { "type": "volume", "target": "/scratch" },
+                { "type": "bind", "source": "conf", "target": "/conf" },
             ])
         );
         assert_eq!(
             doc["services"]["kc"]["volumes"],
             json!(["kc-data:/opt/keycloak/data"])
         );
-        assert_eq!(doc["volumes"], json!({ "kc-data": {}, "pg-data": {} }));
+        assert_eq!(
+            doc["volumes"],
+            json!({ "kc-data": {}, "pg-data": {}, "pg-logs": {}, "pg-wal": {} })
+        );
         assert_eq!(doc["services"]["plain"], json!({ "image": "busybox" }));
     }
 
