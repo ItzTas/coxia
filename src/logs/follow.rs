@@ -126,6 +126,8 @@ pub async fn follow(
 ) -> Result<(), LogsError> {
     let mut interval = tokio::time::interval(POLL_INTERVAL);
     let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
     let (sender, mut lines) = mpsc::unbounded_channel();
     let mut pumps = JoinSet::new();
     for container in containers {
@@ -141,6 +143,8 @@ pub async fn follow(
         tokio::select! {
             biased;
             _ = interrupt.recv() => return Ok(()),
+            _ = terminate.recv() => return Ok(()),
+            _ = hangup.recv() => return Ok(()),
             Some(line) = lines.recv() => {
                 let (index, entry) = line?;
                 emit(index, entry)?;

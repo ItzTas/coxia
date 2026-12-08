@@ -3,7 +3,9 @@ mod common;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use common::Sandbox;
 use coxia::compose::{ContainerState, parse_ps};
@@ -11,6 +13,9 @@ use coxia::lua::proc::{ProcHandle, alive};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
 const BOX_SCRIPT: &str = "echo box-started; sleep 3600";
+
+const OWNED: &str = r#"service "svc" { kind = "box" }
+env "e" { requires = { "svc" }, processes = {} }"#;
 
 fn box_plugin(script: &str, extra: &str) -> String {
     format!(
@@ -122,6 +127,13 @@ impl Stack {
         out
     }
 
+    fn follow_logs(&self, env: &str) -> Child {
+        self.command(&["logs", "--env", env, "-f"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("run coxia logs -f")
+    }
+
     fn project(&self, env: Option<&str>) -> String {
         match env {
             Some(env) => format!("{}-{env}", self.prefix),
@@ -194,6 +206,44 @@ impl Drop for Stack {
     }
 }
 
+fn first_line(child: &mut Child) -> String {
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = BufReader::new(stdout).read_line(&mut line);
+        let _ = sender.send(line);
+    });
+    receiver
+        .recv_timeout(Duration::from_secs(30))
+        .expect("a first log line within 30s")
+}
+
+fn compose_children(project: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| {
+            let dir = entry.ok()?.path();
+            let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
+            let state = stat.rsplit(')').next()?.trim_start();
+            if state.starts_with('Z') {
+                return None;
+            }
+            let cmdline = std::fs::read(dir.join("cmdline")).ok()?;
+            let args: Vec<String> = cmdline
+                .split(|byte| *byte == 0)
+                .map(|arg| String::from_utf8_lossy(arg).into_owned())
+                .collect();
+            let ours = args
+                .windows(2)
+                .any(|pair| pair[0] == "-p" && pair[1] == project);
+            (ours && args.iter().any(|arg| arg == "logs")).then(|| args.join(" "))
+        })
+        .collect()
+}
+
 fn sleeper(path: &Path) -> String {
     format!(
         r#"p = {{ path = "{}", run = "echo ready; sleep 300", ready = {{ log = "ready", timeout = 10 }} }}"#,
@@ -214,10 +264,7 @@ esac
 exit 0
 "#,
     );
-    stack.sandbox.write_config(
-        r#"service "svc" { kind = "box" }
-env "e" { requires = { "svc" }, processes = {} }"#,
-    );
+    stack.sandbox.write_config(OWNED);
     let out = stack.coxia(&["up", "e"]);
     assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
     let message = stderr(&out);
@@ -306,10 +353,7 @@ env "a" { requires = { "svc" }, processes = {} }"#,
 fn owned_container_shows_in_status_and_logs_and_stops_with_its_env() {
     let stack = Stack::new(&["e"]);
     stack.plugin(&box_plugin(BOX_SCRIPT, ""));
-    stack.sandbox.write_config(
-        r#"service "svc" { kind = "box" }
-env "e" { requires = { "svc" }, processes = {} }"#,
-    );
+    stack.sandbox.write_config(OWNED);
     let own = stack.project(Some("e"));
     stack.ok(&["up", "e"]);
     assert!(stack.running(&own, "svc"));
@@ -329,15 +373,8 @@ env "e" { requires = { "svc" }, processes = {} }"#,
     assert_eq!(line["line"], "box-started");
     assert!(line["ts_ms"].is_null());
 
-    let mut child = stack
-        .command(&["logs", "--env", "e", "-f"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut first = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut first)
-        .unwrap();
+    let mut child = stack.follow_logs("e");
+    let first = first_line(&mut child);
     assert!(first.ends_with("svc | box-started\n"), "{first}");
     kill_process(Pid::from_raw(child.id() as i32).unwrap(), Signal::INT).unwrap();
     assert!(child.wait().unwrap().success());
@@ -355,10 +392,7 @@ fn dollar_signs_reach_the_container_as_written() {
         r#"echo "value=$VALUE"; for i in 1; do echo line$i; done; sleep 3600"#,
         "environment = { VALUE = [[pa$$word${HOME}x]] },",
     ));
-    stack.sandbox.write_config(
-        r#"service "svc" { kind = "box" }
-env "e" { requires = { "svc" }, processes = {} }"#,
-    );
+    stack.sandbox.write_config(OWNED);
     stack.ok(&["up", "e"]);
     let out = stack.ok(&["logs", "--env", "e", "svc", "--json"]);
     let lines: Vec<String> = stdout(&out)
@@ -369,4 +403,26 @@ env "e" { requires = { "svc" }, processes = {} }"#,
         })
         .collect();
     assert_eq!(lines, ["value=pa$$word${HOME}x", "line1"]);
+}
+
+#[test]
+#[ignore = "needs docker compose"]
+fn logs_follow_exits_on_sigterm_and_sighup_and_stops_compose() {
+    let stack = Stack::new(&["e"]);
+    stack.plugin(&box_plugin(BOX_SCRIPT, ""));
+    stack.sandbox.write_config(OWNED);
+    stack.ok(&["up", "e"]);
+    let own = stack.project(Some("e"));
+    for signal in [Signal::TERM, Signal::HUP] {
+        let mut child = stack.follow_logs("e");
+        first_line(&mut child);
+        kill_process(Pid::from_raw(child.id() as i32).unwrap(), signal).unwrap();
+        let status = child.wait().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !compose_children(&own).is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(status.success(), "{signal:?}: {status}");
+        assert_eq!(compose_children(&own), Vec::<String>::new(), "{signal:?}");
+    }
 }
