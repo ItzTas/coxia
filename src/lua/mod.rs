@@ -108,6 +108,29 @@ mod tests {
     }
 
     #[test]
+    fn json_array_marks_a_table_as_an_array() {
+        let (lua, _dir) = runtime();
+        let out: (String, String, String, String) = lua
+            .load(
+                r#"return coxia.json.encode(coxia.json.array()),
+                    coxia.json.encode(coxia.json.array({ "a", "b" })),
+                    coxia.json.encode({ list = coxia.json.array({}) }),
+                    coxia.json.encode({})"#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(
+            out,
+            (
+                "[]".into(),
+                r#"["a","b"]"#.into(),
+                r#"{"list":[]}"#.into(),
+                "{}".into()
+            )
+        );
+    }
+
+    #[test]
     fn json_round_trips_nested_tables() {
         let (lua, _dir) = runtime();
         let out: String = lua

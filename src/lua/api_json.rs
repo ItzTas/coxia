@@ -11,6 +11,17 @@ pub fn install(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
     json.set(
+        "array",
+        lua.create_function(|lua, table: Option<Table>| {
+            let table = match table {
+                Some(table) => table,
+                None => lua.create_table()?,
+            };
+            table.set_metatable(Some(lua.array_metatable()))?;
+            Ok(table)
+        })?,
+    )?;
+    json.set(
         "decode",
         lua.create_function(|lua, text: String| {
             let parsed: serde_json::Value =
