@@ -2,6 +2,8 @@
 
 Every command that takes `--json` prints one JSON document on stdout, with `"version": 1` as a top-level field. The one exception is `coxia logs --json`, which prints one document per line. Warnings and errors still go to stderr as plain text, and the exit code means the same thing as without `--json` (see the README).
 
+When a command fails, stdout is empty, the message goes to stderr, and the exit code is 1 or 2. A failing `after_up` or `after_down` hook is the one exception: `up` and `down` still print their document, the hook errors go to stderr, and the exit code is 1.
+
 Do not rely on key order. A field that can be absent is `null`, except where noted.
 
 ## Node ids
