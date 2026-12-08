@@ -108,6 +108,9 @@ impl Downer<'_> {
                 entry.status = NodeStatus::Stopped;
             }
             self.store.write_env(&state)?;
+            if node.runner.is_none() {
+                continue;
+            }
             self.nodes.push(NodeReport {
                 name,
                 id: node.id,

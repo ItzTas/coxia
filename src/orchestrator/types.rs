@@ -39,7 +39,7 @@ pub struct StatusNode {
     pub status: NodeStatus,
     pub runner: Option<String>,
     pub url: Option<String>,
-    pub alive: bool,
+    pub alive: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

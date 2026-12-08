@@ -18,19 +18,21 @@ async fn env_status(runners: &Runners<'_>, state: EnvState) -> Result<EnvStatus,
     let mut out = Vec::new();
     for (name, node) in nodes {
         let alive = match &node.runner {
-            Some(runner) if !node.handle.is_null() => {
-                match runners.alive(runner, &node.handle).await {
-                    Ok(alive) => alive,
-                    Err(RunnerError::Unknown(_)) => false,
-                    Err(err) => return Err(err.into()),
-                }
-            }
-            _ => false,
+            None => None,
+            Some(_) if node.handle.is_null() => Some(false),
+            Some(runner) => match runners.alive(runner, &node.handle).await {
+                Ok(alive) => Some(alive),
+                Err(RunnerError::Unknown(_)) => Some(false),
+                Err(err) => return Err(err.into()),
+            },
         };
+        let name = name
+            .strip_prefix("service:")
+            .map_or(name.clone(), str::to_string);
         out.push(StatusNode {
             name,
             id: node.id,
-            status: shown(node.status, alive),
+            status: alive.map_or(node.status, |alive| shown(node.status, alive)),
             runner: node.runner,
             url: node.url,
             alive,

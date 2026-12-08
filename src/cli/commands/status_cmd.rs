@@ -18,8 +18,9 @@ fn node_line(node: &StatusNode) -> String {
     if let Some(url) = &node.url {
         line.push_str(&format!("  {url}"));
     }
-    if let Some(runner) = &node.runner {
-        line.push_str(&format!("  ({runner})"));
+    match &node.runner {
+        Some(runner) => line.push_str(&format!("  ({runner})")),
+        None => line.push_str("  -"),
     }
     line
 }

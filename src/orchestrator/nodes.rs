@@ -180,7 +180,50 @@ impl Run<'_> {
             .map_or(Value::Nil, |table| Value::Table(table.clone()))
     }
 
+    fn record_service(&self, name: &str, status: NodeStatus) -> Result<(), StateError> {
+        let id = NodeId::Service(name.to_string()).to_string();
+        let order = self.next_order.get();
+        self.next_order.set(order + 1);
+        let envs: Vec<String> = self.states.borrow().keys().cloned().collect();
+        for env in envs {
+            let requires = self
+                .app
+                .config
+                .envs
+                .get(&env)
+                .is_some_and(|def| def.requires.iter().any(|required| required == name));
+            if !requires {
+                continue;
+            }
+            self.edit(&env, |state| {
+                let node = state.nodes.entry(id.clone()).or_insert_with(|| NodeState {
+                    id: id.clone(),
+                    status,
+                    runner: None,
+                    handle: serde_json::Value::Null,
+                    url: None,
+                    log: None,
+                    stop_grace_secs: 0,
+                    started_at_ms: now_ms(),
+                    start_order: order,
+                });
+                node.status = status;
+            })?;
+        }
+        Ok(())
+    }
+
     async fn service(&self, name: &str) -> Result<Option<NodeReport>, Failure> {
+        self.record_service(name, NodeStatus::Starting)?;
+        let result = self.service_ready(name).await;
+        match &result {
+            Ok(_) => self.record_service(name, NodeStatus::Ready)?,
+            Err(_) => self.record_service(name, NodeStatus::Failed)?,
+        }
+        result
+    }
+
+    async fn service_ready(&self, name: &str) -> Result<Option<NodeReport>, Failure> {
         let (def, kind) = self.kind_of(name)?;
         let report = NodeReport {
             name: name.to_string(),

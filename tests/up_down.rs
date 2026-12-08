@@ -92,6 +92,45 @@ fn write_plugin(sandbox: &Sandbox, lua: &str) {
 }
 
 #[test]
+fn status_lists_no_container_services() {
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    write_plugin(
+        &sandbox,
+        r#"return coxia.plugin {
+  name = "probe",
+  api = 1,
+  kinds = { probe = {
+    options = {},
+    fragment = function() return nil end,
+    ready = function() return true end,
+  } },
+}"#,
+    );
+    sandbox.write_config(&format!(
+        r#"service "svc" {{ kind = "probe" }}
+env "e" {{ requires = {{ "svc" }}, processes = {{ p = {{ {} }} }} }}"#,
+        sleeper(&sandbox, "")
+    ));
+    assert!(sandbox.coxia(&["up", "e"]).status.success());
+    let out = sandbox.coxia(&["status", "e", "--json"]);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let nodes = doc["envs"][0]["nodes"].as_array().unwrap();
+    let svc = nodes.iter().find(|n| n["id"] == "service:svc").unwrap();
+    assert_eq!(svc["status"], "ready");
+    assert!(svc["runner"].is_null());
+    assert!(svc["alive"].is_null());
+    let out = sandbox.coxia(&["status", "e"]);
+    assert!(
+        stdout(&out).contains("  svc  ready  -\n"),
+        "{}",
+        stdout(&out)
+    );
+    assert!(sandbox.coxia(&["down", "e"]).status.success());
+    assert!(!state_dir(&sandbox).join("envs/e.json").exists());
+}
+
+#[test]
 fn up_then_down_leaves_no_process() {
     let sandbox = Sandbox::new();
     let _cleanup = Cleanup(&sandbox);
