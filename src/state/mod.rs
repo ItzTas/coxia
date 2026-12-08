@@ -24,6 +24,8 @@ pub enum StateError {
         file: PathBuf,
         source: std::io::Error,
     },
+    #[error("`{0}` is not a valid name for a state file")]
+    BadName(String),
     #[error("{}: {source}", .file.display())]
     Json {
         file: PathBuf,
@@ -34,6 +36,14 @@ pub enum StateError {
 #[derive(Debug, Clone)]
 pub struct StateStore {
     dir: PathBuf,
+}
+
+pub fn check_name(name: &str) -> Result<(), StateError> {
+    let bad = name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']);
+    match bad {
+        true => Err(StateError::BadName(name.to_string())),
+        false => Ok(()),
+    }
 }
 
 fn io_error(file: &Path) -> impl FnOnce(std::io::Error) -> StateError + '_ {
@@ -95,10 +105,12 @@ impl StateStore {
     }
 
     pub fn read_env(&self, env: &str) -> Result<Option<EnvState>, StateError> {
+        check_name(env)?;
         read_json(&self.env_file(env))
     }
 
     pub fn write_env(&self, state: &EnvState) -> Result<(), StateError> {
+        check_name(&state.name)?;
         write_json(&self.env_file(&state.name), state)
     }
 
@@ -121,6 +133,7 @@ impl StateStore {
     }
 
     pub fn remove_env(&self, env: &str) -> Result<(), StateError> {
+        check_name(env)?;
         let file = self.env_file(env);
         match std::fs::remove_file(&file) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(io_error(&file)(err)),
@@ -137,7 +150,14 @@ impl StateStore {
     }
 
     pub fn lock_env(&self, env: &str) -> Result<FileLock, StateError> {
-        FileLock::acquire(&self.dir.join("locks").join(format!("{env}.lock")))
+        check_name(env)?;
+        FileLock::acquire(
+            &self
+                .dir
+                .join("locks")
+                .join("env")
+                .join(format!("{env}.lock")),
+        )
     }
 
     pub fn lock_shared(&self) -> Result<FileLock, StateError> {
@@ -150,7 +170,12 @@ impl StateStore {
 
     pub fn plugin_store(&self, plugin: &str) -> PluginStore {
         PluginStore {
-            lock: self.dir.join("locks").join(format!("plugin-{plugin}.lock")),
+            name: plugin.to_string(),
+            lock: self
+                .dir
+                .join("locks")
+                .join("plugin")
+                .join(format!("{plugin}.lock")),
             file: self.dir.join("plugins").join(format!("{plugin}.json")),
         }
     }
@@ -158,18 +183,21 @@ impl StateStore {
 
 #[derive(Debug, Clone)]
 pub struct PluginStore {
+    name: String,
     file: PathBuf,
     lock: PathBuf,
 }
 
 impl PluginStore {
     pub fn get(&self, key: &str) -> Result<Option<serde_json::Value>, StateError> {
+        check_name(&self.name)?;
         let mut values: BTreeMap<String, serde_json::Value> =
             read_json(&self.file)?.unwrap_or_default();
         Ok(values.remove(key))
     }
 
     pub fn set(&self, key: &str, value: serde_json::Value) -> Result<(), StateError> {
+        check_name(&self.name)?;
         let _guard = FileLock::acquire(&self.lock)?;
         let mut values: BTreeMap<String, serde_json::Value> =
             read_json(&self.file)?.unwrap_or_default();
@@ -251,6 +279,36 @@ mod tests {
         shared.holders.insert("keycloak".into(), vec!["a".into()]);
         store.write_shared(&shared).unwrap();
         assert_eq!(store.read_shared().unwrap(), shared);
+    }
+
+    #[test]
+    fn bad_names_are_rejected_before_touching_the_disk() {
+        let (store, dir) = store();
+        for name in ["", ".", "..", "../x", "a/b"] {
+            assert!(matches!(store.read_env(name), Err(StateError::BadName(_))));
+            assert!(matches!(store.lock_env(name), Err(StateError::BadName(_))));
+            assert!(matches!(
+                store.remove_env(name),
+                Err(StateError::BadName(_))
+            ));
+            let plugin = store.plugin_store(name);
+            assert!(matches!(
+                plugin.set("k", 1.into()),
+                Err(StateError::BadName(_))
+            ));
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn env_and_plugin_locks_do_not_share_a_file() {
+        let (store, dir) = store();
+        let _env = store.lock_env("plugin-probe").unwrap();
+        store.plugin_store("probe").set("k", 1.into()).unwrap();
+        let _shared = store.lock_env("shared").unwrap();
+        store.lock_shared().unwrap();
+        assert!(dir.path().join("locks/env/plugin-probe.lock").exists());
+        assert!(dir.path().join("locks/plugin/probe.lock").exists());
     }
 
     #[test]
