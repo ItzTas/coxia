@@ -1,3 +1,4 @@
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::time::Duration;
 
@@ -58,9 +59,17 @@ pub fn log_tail(log: &Path, n: usize) -> Vec<String> {
     lines[start..].to_vec()
 }
 
+async fn loopback_accepts(port: u16) -> bool {
+    tokio::select! {
+        Ok(_) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)) => true,
+        Ok(_) = TcpStream::connect((Ipv6Addr::LOCALHOST, port)) => true,
+        else => false,
+    }
+}
+
 async fn check_once(kind: &ReadyKind, log: &Path) -> Result<bool, ReadyError> {
     match kind {
-        ReadyKind::Tcp(port) => Ok(TcpStream::connect(("127.0.0.1", *port)).await.is_ok()),
+        ReadyKind::Tcp(port) => Ok(loopback_accepts(*port).await),
         ReadyKind::Http(url) => {
             let client = client_for(url, Some(HTTP_ATTEMPT_TIMEOUT))?;
             let reply = client.get(url).send().await;
@@ -123,12 +132,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ready_tcp_succeeds_when_listening() {
+    async fn ready_tcp_succeeds_when_ipv4_loopback_listens() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let dir = tempfile::tempdir().unwrap();
         wait_ready(
             &check(ReadyKind::Tcp(port), 5),
+            &dir.path().join("p.log"),
+            || true,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ready_tcp_succeeds_when_only_ipv6_loopback_listens() {
+        let Ok(listener) = TcpListener::bind("[::1]:0").await else {
+            eprintln!("skipped: IPv6 loopback is unavailable");
+            return;
+        };
+        let port = listener.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        wait_ready(
+            &check(ReadyKind::Tcp(port), 2),
             &dir.path().join("p.log"),
             || true,
         )

@@ -107,7 +107,7 @@ Process keys:
 | `url` | A URL shown in `up`, `status` and `down` output. |
 | `stop_grace` | Seconds between TERM and KILL when stopping (default 10). |
 
-Readiness checks: `tcp` connects to `127.0.0.1:<port>`. `http` sends a GET and accepts any status below 500. `log` looks for the text in the process's log. Startup fails if the process exits first or the timeout passes, and the error shows the last log lines.
+Readiness checks: `tcp` tries `127.0.0.1:<port>` and `[::1]:<port>` at the same time and passes when either accepts. `http` sends a GET and accepts any status below 500. `log` looks for the text in the process's log. Startup fails if the process exits first or the timeout passes, and the error shows the last log lines.
 
 A `vars` function receives one table. It holds the exports of each required service by service name (`s.postgres.url`) and, under `s.env`, the same for each required env (`s.env["shop-api"].keycloak.realm`). Values may be strings, numbers or booleans. Which keys a service exports depends on its plugin; see the plugin sections below.
 
