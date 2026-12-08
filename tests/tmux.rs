@@ -649,7 +649,7 @@ async fn a_pane_without_the_process_tag_is_neither_alive_nor_killed() {
     handle["window"] = window.into();
     handle["pane"] = pane.into();
     handle["pgid"] = stranger.pgid.into();
-    handle["start_ticks"] = stranger.start_ticks.into();
+    handle["start_ticks"] = (stranger.start_ticks + 1).into();
     std::fs::write(&file, state.to_string()).unwrap();
 
     let status = tmux.coxia(&["status", "e", "--json"]);
@@ -664,4 +664,50 @@ async fn a_pane_without_the_process_tag_is_neither_alive_nor_killed() {
             .status
             .success()
     );
+}
+
+struct KillGroupOnDrop(i32);
+
+impl Drop for KillGroupOnDrop {
+    fn drop(&mut self) {
+        if let Some(pgid) = rustix::process::Pid::from_raw(self.0) {
+            let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs tmux"]
+async fn down_stops_a_process_that_outlived_its_pane() {
+    let tmux = Tmux::new(&["e"]);
+    tmux.sandbox.write_config(&format!(
+        r#"env "e" {{ processes = {{ p = {{ path = "{}", run = "trap '' HUP; echo ready; sleep 300", runner = "tmux", ready = {{ log = "ready", timeout = 10 }} }} }} }}"#,
+        tmux.dir()
+    ));
+    let out = tmux.coxia(&["up", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = tmux.sandbox.dir.path().join("state/coxia/envs/e.json");
+    let state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let recorded = &state["nodes"]["p"]["handle"];
+    let handle: coxia::lua::proc::ProcHandle = serde_json::from_value(recorded.clone()).unwrap();
+    let _guard = KillGroupOnDrop(handle.pgid);
+    let pane = recorded["pane"].as_str().unwrap();
+
+    assert!(tmux.tmux(&["kill-pane", "-t", pane]).status.success());
+    until("the pane to close", || {
+        !tmux
+            .tmux(&["display-message", "-t", pane, "-p", "ok"])
+            .status
+            .success()
+    })
+    .await;
+    assert!(
+        coxia::lua::proc::alive(&handle),
+        "the process outlives its pane"
+    );
+
+    let out = tmux.coxia(&["down", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!coxia::lua::proc::alive(&handle));
 }

@@ -397,11 +397,11 @@ end
 
 local function stop(handle, grace_secs, ctx)
   local state = pane_state(handle)
-  if not state or not (state.dead or coxia.proc.alive(handle)) then
-    return
-  end
+  local owned = state ~= nil and (state.dead or coxia.proc.alive(handle))
   coxia.proc.stop(handle, grace_secs)
-  tmux({ "kill-pane", "-t", handle.pane })
+  if owned then
+    tmux({ "kill-pane", "-t", handle.pane })
+  end
 end
 
 local function uses_tmux(env)
