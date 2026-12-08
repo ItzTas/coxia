@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
 use crate::app::App;
+use crate::compose::{ComposeProject, ContainerRef, compose};
 use crate::lua::{Phase, set_phase};
-use crate::state::{EnvState, FileLock, NodeStatus, StateStore};
+use crate::state::{EnvState, FileLock, NodeState, NodeStatus, StateStore};
 
 use super::runner::Runners;
 use super::types::{DownError, DownReport, NodeReport};
@@ -32,20 +33,42 @@ fn component(store: &StateStore, env: &str) -> Result<BTreeSet<String>, DownErro
 fn lock_component(store: &StateStore, env: &str) -> Result<Vec<FileLock>, DownError> {
     for _ in 0..LOCK_ATTEMPTS {
         let names = component(store, env)?;
-        let locks = names
+        let mut locks = names
             .iter()
             .map(|name| store.lock_env(name))
             .collect::<Result<Vec<_>, _>>()?;
-        if component(store, env)? == names {
-            return Ok(locks);
+        if component(store, env)? != names {
+            continue;
         }
+        if holds_shared_container(store, &names)? {
+            locks.push(store.lock_shared()?);
+        }
+        return Ok(locks);
     }
     Err(DownError::Busy {
         env: env.to_string(),
     })
 }
 
+fn holds_shared_container(store: &StateStore, names: &BTreeSet<String>) -> Result<bool, DownError> {
+    for name in names {
+        let Some(state) = store.read_env(name)? else {
+            continue;
+        };
+        let shared = state
+            .nodes
+            .values()
+            .filter_map(ContainerRef::of)
+            .any(|container| container.shared);
+        if shared {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 struct Downer<'a> {
+    app: &'a App,
     store: &'a StateStore,
     runners: Runners<'a>,
     force: bool,
@@ -99,24 +122,18 @@ impl Downer<'_> {
         order.sort_by_key(|name| std::cmp::Reverse(state.nodes[name].start_order));
         for name in order {
             let node = state.nodes[&name].clone();
-            if let (Some(runner), false, false) = (
-                &node.runner,
-                node.handle.is_null(),
-                node.status == NodeStatus::Stopped,
-            ) {
-                self.runners
-                    .stop(runner, &node.handle, node.stop_grace_secs)
-                    .await?;
-            }
+            let stopped = self.stop_node(&state.name, &node).await?;
             if let Some(entry) = state.nodes.get_mut(&name) {
                 entry.status = NodeStatus::Stopped;
             }
             self.store.write_env(&state)?;
-            if node.runner.is_none() {
+            if !stopped {
                 continue;
             }
             self.nodes.push(NodeReport {
-                name,
+                name: name
+                    .strip_prefix("service:")
+                    .map_or(name.clone(), str::to_string),
                 id: node.id,
                 status: NodeStatus::Stopped,
                 runner: node.runner,
@@ -124,6 +141,62 @@ impl Downer<'_> {
             });
         }
         Ok(())
+    }
+
+    async fn stop_node(&self, env: &str, node: &NodeState) -> Result<bool, DownError> {
+        if let Some(container) = ContainerRef::of(node) {
+            return self.stop_container(env, &container).await;
+        }
+        let Some(runner) = &node.runner else {
+            return Ok(false);
+        };
+        if !node.handle.is_null() && node.status != NodeStatus::Stopped {
+            self.runners
+                .stop(runner, &node.handle, node.stop_grace_secs)
+                .await?;
+        }
+        Ok(true)
+    }
+
+    async fn stop_container(&self, env: &str, container: &ContainerRef) -> Result<bool, DownError> {
+        if container.shared && !self.last_holder(env, &container.service).await? {
+            return Ok(false);
+        }
+        let project = ComposeProject::open(&self.app.paths.state_dir, &container.project)?;
+        if !project.services.contains_key(&container.service) {
+            return Ok(false);
+        }
+        compose(&project, &["stop", &container.service]).await?;
+        Ok(true)
+    }
+
+    async fn last_holder(&self, env: &str, service: &str) -> Result<bool, DownError> {
+        let current = self
+            .store
+            .read_shared()?
+            .holders
+            .remove(service)
+            .unwrap_or_default();
+        let mut live = Vec::new();
+        for holder in current.iter().filter(|holder| *holder != env) {
+            if self.runners.env_live(holder).await? {
+                live.push(holder.clone());
+            }
+        }
+        let last = live.is_empty();
+        let mut shared = self.store.read_shared()?;
+        shared.holders.remove(service);
+        if !last {
+            shared.holders.insert(service.to_string(), live);
+        }
+        self.store.write_shared(&shared)?;
+        let keep = self
+            .app
+            .config
+            .services
+            .get(service)
+            .is_some_and(|def| def.shared && def.keep);
+        Ok(last && !keep)
     }
 
     async fn release(&mut self, env: &str) -> Result<(), DownError> {
@@ -155,6 +228,7 @@ pub async fn down(app: &App, env: &str, force: bool) -> Result<DownReport, DownE
     let store = StateStore::open(&app.paths)?;
     let _locks = lock_component(&store, env)?;
     let mut downer = Downer {
+        app,
         store: &store,
         runners: Runners::new(app, &store),
         force,

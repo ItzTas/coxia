@@ -1,0 +1,341 @@
+mod common;
+
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use common::Sandbox;
+use coxia::compose::{ContainerState, parse_ps};
+use coxia::lua::proc::{ProcHandle, alive};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+
+const BOX_PLUGIN: &str = r#"return coxia.plugin {
+  name = "box",
+  api = 1,
+  kinds = { box = {
+    options = {},
+    fragment = function(svc, ctx)
+      return {
+        image = "busybox:stable",
+        command = { "sh", "-c", "echo box-started; sleep 3600" },
+        stop_signal = "SIGKILL",
+        volumes = { "data:/data" },
+      }
+    end,
+    ready = function(svc, ctx)
+      local r = coxia.compose.exec(svc.name, { "cat" }, { stdin = "ok", env = ctx.env })
+      return r.code == 0 and r.stdout == "ok"
+    end,
+  } },
+}"#;
+
+const FAKE_PLUGIN: &str = r#"return coxia.plugin {
+  name = "box",
+  api = 1,
+  kinds = { box = {
+    options = {},
+    fragment = function() return { image = "busybox:stable" } end,
+    ready = function() return true end,
+  } },
+}"#;
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn random_suffix() -> String {
+    let mut bytes = [0u8; 6];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .expect("read /dev/urandom");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+struct Stack {
+    sandbox: Sandbox,
+    prefix: String,
+    envs: Vec<String>,
+    path: Option<String>,
+}
+
+impl Stack {
+    fn new(envs: &[&str]) -> Stack {
+        let sandbox = Sandbox::new();
+        let dir = sandbox.dir.path().join("config/coxia/plugins/box");
+        std::fs::create_dir_all(&dir).unwrap();
+        Stack {
+            sandbox,
+            prefix: format!("coxia-test-{}", random_suffix()),
+            envs: envs.iter().map(|env| env.to_string()).collect(),
+            path: None,
+        }
+    }
+
+    fn plugin(&self, lua: &str) {
+        let file = self
+            .sandbox
+            .dir
+            .path()
+            .join("config/coxia/plugins/box/init.lua");
+        std::fs::write(file, lua).unwrap();
+    }
+
+    fn fake_docker(&mut self, script: &str) -> PathBuf {
+        let bin = self.sandbox.dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let docker = bin.join("docker");
+        std::fs::write(&docker, script).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var("PATH").unwrap_or_default();
+        self.path = Some(format!("{}:{path}", bin.display()));
+        self.sandbox.dir.path().join("docker-calls")
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.sandbox.coxia_command(self.sandbox.dir.path(), args);
+        command.env("COXIA_COMPOSE_PREFIX", &self.prefix);
+        if let Some(path) = &self.path {
+            command.env("PATH", path);
+        }
+        command
+    }
+
+    fn coxia(&self, args: &[&str]) -> Output {
+        self.command(args).output().expect("run coxia")
+    }
+
+    fn ok(&self, args: &[&str]) -> Output {
+        let out = self.coxia(args);
+        assert!(out.status.success(), "coxia {args:?}: {}", stderr(&out));
+        out
+    }
+
+    fn project(&self, env: Option<&str>) -> String {
+        match env {
+            Some(env) => format!("{}-{env}", self.prefix),
+            None => format!("{}-shared", self.prefix),
+        }
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        self.sandbox.dir.path().join("state/coxia")
+    }
+
+    fn container(&self, project: &str, service: &str) -> Option<ContainerState> {
+        let file = self.state_dir().join(format!("compose/{project}.json"));
+        let out = Command::new("docker")
+            .args(["compose", "-p", project, "-f"])
+            .arg(file)
+            .args(["ps", "--all", "--format", "json"])
+            .current_dir(self.sandbox.dir.path())
+            .stderr(Stdio::null())
+            .output()
+            .expect("run docker compose ps");
+        assert!(out.status.success(), "docker compose ps failed");
+        parse_ps(&stdout(&out))
+            .unwrap()
+            .into_iter()
+            .find(|container| container.service == service)
+    }
+
+    fn running(&self, project: &str, service: &str) -> bool {
+        self.container(project, service)
+            .is_some_and(|container| container.state == "running")
+    }
+
+    fn shared_holders(&self) -> serde_json::Value {
+        let text = std::fs::read_to_string(self.state_dir().join("shared.json")).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["holders"].clone()
+    }
+
+    fn process_handle(&self, env: &str, name: &str) -> Option<ProcHandle> {
+        let file = self.state_dir().join(format!("envs/{env}.json"));
+        let text = std::fs::read_to_string(file).ok()?;
+        let state: serde_json::Value = serde_json::from_str(&text).ok()?;
+        serde_json::from_value(state["nodes"][name]["handle"].clone()).ok()
+    }
+}
+
+impl Drop for Stack {
+    fn drop(&mut self) {
+        for env in self.envs.clone() {
+            if let Some(handle) = self.process_handle(&env, "p").filter(alive) {
+                let _ = kill_process_group(Pid::from_raw(handle.pgid).unwrap(), Signal::KILL);
+            }
+        }
+        if self.path.is_some() {
+            return;
+        }
+        let envs = self.envs.clone();
+        let projects = envs
+            .iter()
+            .map(|env| self.project(Some(env)))
+            .chain([self.project(None)]);
+        for project in projects {
+            let _ = Command::new("docker")
+                .args(["compose", "-p", &project, "down", "-v", "--remove-orphans"])
+                .current_dir(self.sandbox.dir.path())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+fn sleeper(path: &Path) -> String {
+    format!(
+        r#"p = {{ path = "{}", run = "echo ready; sleep 300", ready = {{ log = "ready", timeout = 10 }} }}"#,
+        path.display()
+    )
+}
+
+#[test]
+fn up_failure_names_the_service_and_shows_compose_stderr() {
+    let mut stack = Stack::new(&["e"]);
+    stack.plugin(FAKE_PLUGIN);
+    stack.fake_docker(
+        r#"#!/bin/sh
+echo 'Emulate Docker CLI using podman. Create /etc/containers/nodocker to quiet msg.' >&2
+case " $* " in
+  *" up -d "*) echo 'Error response from daemon: port is already allocated' >&2; exit 1 ;;
+esac
+exit 0
+"#,
+    );
+    stack.sandbox.write_config(
+        r#"service "svc" { kind = "box" }
+env "e" { requires = { "svc" }, processes = {} }"#,
+    );
+    let out = stack.coxia(&["up", "e"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    let message = stderr(&out);
+    assert!(message.contains("service:svc failed"), "{message}");
+    assert!(message.contains("port is already allocated"), "{message}");
+    assert!(message.contains("up -d svc"), "{message}");
+}
+
+#[test]
+fn dead_holder_does_not_keep_a_shared_service_running() {
+    let mut stack = Stack::new(&["a", "b"]);
+    stack.plugin(FAKE_PLUGIN);
+    let calls = stack.fake_docker(&format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\nexit 0\n",
+        stack.sandbox.dir.path().join("docker-calls").display()
+    ));
+    stack.sandbox.write_config(&format!(
+        r#"service "svc" {{ kind = "box", shared = true }}
+env "a" {{ requires = {{ "svc" }}, processes = {{ {} }} }}
+env "b" {{ requires = {{ "svc" }}, processes = {{}} }}"#,
+        sleeper(stack.sandbox.dir.path())
+    ));
+    stack.ok(&["up", "a"]);
+    stack.ok(&["up", "b"]);
+    assert_eq!(stack.shared_holders()["svc"], serde_json::json!(["a", "b"]));
+    let handle = stack.process_handle("a", "p").unwrap();
+    kill_process_group(Pid::from_raw(handle.pgid).unwrap(), Signal::KILL).unwrap();
+
+    stack.ok(&["down", "b"]);
+    let calls = std::fs::read_to_string(calls).unwrap();
+    assert!(
+        calls.lines().any(|call| call.ends_with(" stop svc")),
+        "{calls}"
+    );
+    assert!(stack.shared_holders().get("svc").is_none());
+}
+
+#[test]
+#[ignore = "needs docker compose"]
+fn shared_service_stops_with_last_holder() {
+    let stack = Stack::new(&["a", "b"]);
+    stack.plugin(BOX_PLUGIN);
+    stack.sandbox.write_config(
+        r#"service "svc" { kind = "box", shared = true }
+env "a" { requires = { "svc" }, processes = {} }
+env "b" { requires = { "svc" }, processes = {} }"#,
+    );
+    let shared = stack.project(None);
+    stack.ok(&["up", "a"]);
+    assert!(stack.running(&shared, "svc"));
+    stack.ok(&["up", "b"]);
+    assert_eq!(stack.shared_holders()["svc"], serde_json::json!(["a", "b"]));
+
+    stack.ok(&["down", "a"]);
+    assert!(stack.running(&shared, "svc"));
+    assert_eq!(stack.shared_holders()["svc"], serde_json::json!(["b"]));
+
+    let out = stack.ok(&["down", "b", "--json"]);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["nodes"][0]["id"], "service:svc");
+    assert_eq!(doc["nodes"][0]["status"], "stopped");
+    assert_eq!(stack.container(&shared, "svc").unwrap().state, "exited");
+    assert!(stack.shared_holders().get("svc").is_none());
+}
+
+#[test]
+#[ignore = "needs docker compose"]
+fn keep_true_survives_last_down() {
+    let stack = Stack::new(&["a"]);
+    stack.plugin(BOX_PLUGIN);
+    stack.sandbox.write_config(
+        r#"service "svc" { kind = "box", shared = true, keep = true }
+env "a" { requires = { "svc" }, processes = {} }"#,
+    );
+    let shared = stack.project(None);
+    stack.ok(&["up", "a"]);
+    let out = stack.ok(&["down", "a", "--json"]);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["nodes"], serde_json::json!([]));
+    assert!(stack.running(&shared, "svc"));
+    assert!(stack.shared_holders().get("svc").is_none());
+}
+
+#[test]
+#[ignore = "needs docker compose"]
+fn owned_container_shows_in_status_and_logs_and_stops_with_its_env() {
+    let stack = Stack::new(&["e"]);
+    stack.plugin(BOX_PLUGIN);
+    stack.sandbox.write_config(
+        r#"service "svc" { kind = "box" }
+env "e" { requires = { "svc" }, processes = {} }"#,
+    );
+    let own = stack.project(Some("e"));
+    stack.ok(&["up", "e"]);
+    assert!(stack.running(&own, "svc"));
+
+    let out = stack.ok(&["status", "e", "--json"]);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let node = &doc["envs"][0]["nodes"][0];
+    assert_eq!(node["id"], "service:svc");
+    assert_eq!(node["status"], "ready");
+    assert_eq!(node["alive"], true);
+    assert!(node["runner"].is_null());
+
+    let out = stack.ok(&["logs", "--env", "e", "svc", "--json"]);
+    let line: serde_json::Value =
+        serde_json::from_str(stdout(&out).lines().next().unwrap()).unwrap();
+    assert_eq!(line["source"], "svc");
+    assert_eq!(line["line"], "box-started");
+    assert!(line["ts_ms"].is_null());
+
+    let mut child = stack
+        .command(&["logs", "--env", "e", "-f"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut first)
+        .unwrap();
+    assert!(first.ends_with("svc | box-started\n"), "{first}");
+    kill_process(Pid::from_raw(child.id() as i32).unwrap(), Signal::INT).unwrap();
+    assert!(child.wait().unwrap().success());
+
+    let out = stack.ok(&["down", "e"]);
+    assert!(stdout(&out).contains("✓ svc  stopped"), "{}", stdout(&out));
+    assert_eq!(stack.container(&own, "svc").unwrap().state, "exited");
+}

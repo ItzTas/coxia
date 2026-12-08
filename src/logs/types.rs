@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use crate::compose::ComposeError;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogSource {
     File {
@@ -43,4 +45,6 @@ pub enum LogsError {
     Output(#[from] std::io::Error),
     #[error("formatting a timestamp: {0}")]
     Time(#[from] jiff::Error),
+    #[error(transparent)]
+    Compose(#[from] ComposeError),
 }

@@ -2,6 +2,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::compose::ComposeError;
 use crate::envfile::EnvFileError;
 use crate::graph::GraphError;
 use crate::plugins::PluginError;
@@ -56,6 +57,8 @@ pub enum RunnerError {
     Plugin(#[from] PluginError),
     #[error(transparent)]
     State(#[from] StateError),
+    #[error(transparent)]
+    Compose(#[from] ComposeError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -128,6 +131,8 @@ pub enum DownError {
     Plugin(#[from] PluginError),
     #[error(transparent)]
     Runner(#[from] RunnerError),
+    #[error(transparent)]
+    Compose(#[from] ComposeError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -138,6 +143,8 @@ pub enum StatusError {
     Plugin(#[from] PluginError),
     #[error(transparent)]
     Runner(#[from] RunnerError),
+    #[error(transparent)]
+    Compose(#[from] ComposeError),
 }
 
 #[derive(Debug)]
@@ -180,6 +187,7 @@ macro_rules! failure_from {
 }
 
 failure_from!(
+    ComposeError,
     StateError,
     PluginError,
     RunnerError,

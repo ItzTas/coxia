@@ -3,15 +3,18 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mlua::{Table, Value};
+use mlua::{LuaSerdeExt, Table, Value};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::app::App;
+use crate::compose::{
+    ComposeProject, ContainerRef, check_service, compose, log_tail, project_name, ps,
+};
 use crate::config::{EnvDef, ProcessDef, ServiceDef};
 use crate::envfile::write_env_files;
 use crate::graph::{NodeId, kind_function, used_owner};
-use crate::plugins::{KindImpl, call};
+use crate::plugins::{KindImpl, PluginError, call};
 use crate::ready::wait_ready;
 use crate::state::{EnvState, NodeState, NodeStatus, StateError, StateStore};
 
@@ -22,6 +25,7 @@ use super::vars::{self, Exports};
 const ALIVE_POLL: Duration = Duration::from_millis(200);
 const SERVICE_POLL: Duration = Duration::from_secs(1);
 const SERVICE_READY_SECS: u64 = 180;
+const LOG_TAIL_LINES: usize = 10;
 
 pub(super) struct Run<'a> {
     pub app: &'a App,
@@ -37,13 +41,6 @@ fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
-}
-
-fn project(service: &ServiceDef, env: &str) -> String {
-    if service.shared {
-        return "coxia-shared".to_string();
-    }
-    format!("coxia-{}", env.replace([':', '.'], "-"))
 }
 
 fn rotate_log(log: &Path) -> std::io::Result<()> {
@@ -157,7 +154,7 @@ impl Run<'_> {
         let svc = self.app.lua.create_table()?;
         svc.set("name", def.name.as_str())?;
         svc.set("options", def.options.clone())?;
-        svc.set("project", project(def, env))?;
+        svc.set("project", project_name(def, env))?;
         let ctx = plugin_context(self.app, self.store, &kind.plugin, Some(env))?;
         Ok((svc, ctx))
     }
@@ -171,25 +168,35 @@ impl Run<'_> {
             .map_or(Value::Nil, |table| Value::Table(table.clone()))
     }
 
-    fn record_service(&self, name: &str, status: NodeStatus) -> Result<(), StateError> {
+    fn requiring(&self, service: &str) -> Vec<String> {
+        let config = &self.app.config;
+        self.states
+            .borrow()
+            .keys()
+            .filter(|env| {
+                config
+                    .envs
+                    .get(*env)
+                    .is_some_and(|def| def.requires.iter().any(|name| name == service))
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn record_service(
+        &self,
+        name: &str,
+        envs: &[String],
+        change: impl Fn(&mut NodeState),
+    ) -> Result<(), StateError> {
         let id = NodeId::Service(name.to_string()).to_string();
         let order = self.next_order.get();
         self.next_order.set(order + 1);
-        let envs: Vec<String> = self.states.borrow().keys().cloned().collect();
         for env in envs {
-            let requires = self
-                .app
-                .config
-                .envs
-                .get(&env)
-                .is_some_and(|def| def.requires.iter().any(|required| required == name));
-            if !requires {
-                continue;
-            }
-            self.edit(&env, |state| {
+            self.edit(env, |state| {
                 let node = state.nodes.entry(id.clone()).or_insert_with(|| NodeState {
                     id: id.clone(),
-                    status,
+                    status: NodeStatus::Starting,
                     runner: None,
                     handle: serde_json::Value::Null,
                     url: None,
@@ -198,35 +205,157 @@ impl Run<'_> {
                     started_at_ms: now_ms(),
                     start_order: order,
                 });
-                node.status = status;
+                change(node);
             })?;
         }
         Ok(())
     }
 
     async fn service(&self, name: &str) -> Result<Option<NodeReport>, Failure> {
-        self.record_service(name, NodeStatus::Starting)?;
-        let result = self.service_ready(name).await;
-        match &result {
-            Ok(_) => self.record_service(name, NodeStatus::Ready)?,
-            Err(_) => self.record_service(name, NodeStatus::Failed)?,
-        }
-        result
-    }
-
-    async fn service_ready(&self, name: &str) -> Result<Option<NodeReport>, Failure> {
         let (def, kind) = self.kind_of(name)?;
-        let report = NodeReport {
+        let holders = self.requiring(name);
+        let instances: Vec<(String, Vec<String>)> = match def.shared {
+            true => vec![(self.root.clone(), holders)],
+            false => holders
+                .into_iter()
+                .map(|env| (env.clone(), vec![env]))
+                .collect(),
+        };
+        for (env, records) in &instances {
+            self.instance(def, kind, env, records).await?;
+        }
+        Ok(Some(NodeReport {
             name: name.to_string(),
             id: NodeId::Service(name.to_string()).to_string(),
             status: NodeStatus::Ready,
             runner: None,
             url: None,
+        }))
+    }
+
+    async fn instance(
+        &self,
+        def: &ServiceDef,
+        kind: &KindImpl,
+        env: &str,
+        records: &[String],
+    ) -> Result<(), Failure> {
+        self.record_service(&def.name, records, |node| {
+            node.status = NodeStatus::Starting
+        })?;
+        let result = self.bring_up(def, kind, env, records).await;
+        let status = match result {
+            Ok(()) => NodeStatus::Ready,
+            Err(_) => NodeStatus::Failed,
         };
+        self.record_service(&def.name, records, |node| node.status = status)?;
+        result
+    }
+
+    async fn bring_up(
+        &self,
+        def: &ServiceDef,
+        kind: &KindImpl,
+        env: &str,
+        records: &[String],
+    ) -> Result<(), Failure> {
+        let (svc, ctx) = self.kind_args(def, kind, env)?;
+        let container = match self.fragment(kind, &svc, &ctx).await? {
+            Some(fragment) => Some(self.start_container(def, env, records, fragment).await?),
+            None => None,
+        };
+        self.wait_service(def, kind, (&svc, &ctx), container.as_ref())
+            .await
+    }
+
+    async fn fragment(
+        &self,
+        kind: &KindImpl,
+        svc: &Table,
+        ctx: &Table,
+    ) -> Result<Option<serde_json::Value>, Failure> {
+        let Some(fragment) = kind_function(kind, "fragment")? else {
+            return Ok(None);
+        };
+        let args = (svc.clone(), ctx.clone());
+        let table: Option<Table> = call(&fragment, &kind.plugin, "fragment", args).await?;
+        let Some(table) = table else {
+            return Ok(None);
+        };
+        let json = self
+            .app
+            .lua
+            .from_value(Value::Table(table))
+            .map_err(|source| PluginError::Lua {
+                plugin: kind.plugin.clone(),
+                source,
+            })?;
+        Ok(Some(json))
+    }
+
+    async fn start_container(
+        &self,
+        def: &ServiceDef,
+        env: &str,
+        records: &[String],
+        fragment: serde_json::Value,
+    ) -> Result<ContainerRef, Failure> {
+        let container = ContainerRef {
+            project: project_name(def, env),
+            service: def.name.clone(),
+            shared: def.shared,
+        };
+        let state_dir = &self.app.paths.state_dir;
+        let staged = ComposeProject::open(state_dir, &container.project)?;
+        check_service(&staged, &container.service, &fragment).await?;
+        let mut project = ComposeProject::open(state_dir, &container.project)?;
+        project.services.insert(container.service.clone(), fragment);
+        project.write()?;
+        let handle = container.handle();
+        self.record_service(&def.name, records, |node| node.handle = handle.clone())?;
+        if container.shared {
+            self.hold(&container.service, records).await?;
+        }
+        compose(&project, &["up", "-d", &container.service]).await?;
+        Ok(container)
+    }
+
+    async fn hold(&self, service: &str, envs: &[String]) -> Result<(), Failure> {
+        let runners = Runners::new(self.app, self.store);
+        let current = self
+            .store
+            .read_shared()?
+            .holders
+            .remove(service)
+            .unwrap_or_default();
+        let mut dead = Vec::new();
+        for holder in current.iter().filter(|holder| !envs.contains(holder)) {
+            if !runners.env_live(holder).await? {
+                dead.push(holder.clone());
+            }
+        }
+        let mut shared = self.store.read_shared()?;
+        let holders = shared.holders.entry(service.to_string()).or_default();
+        holders.retain(|holder| !dead.contains(holder));
+        for env in envs {
+            if !holders.contains(env) {
+                holders.push(env.clone());
+            }
+        }
+        self.store.write_shared(&shared)?;
+        Ok(())
+    }
+
+    async fn wait_service(
+        &self,
+        def: &ServiceDef,
+        kind: &KindImpl,
+        (svc, ctx): (&Table, &Table),
+        container: Option<&ContainerRef>,
+    ) -> Result<(), Failure> {
         let Some(ready) = kind_function(kind, "ready")? else {
-            return Ok(Some(report));
+            return Ok(());
         };
-        let (svc, ctx) = self.kind_args(def, kind, &self.root)?;
         let timeout = def
             .options
             .get::<Option<u64>>("ready_timeout")?
@@ -235,12 +364,42 @@ impl Run<'_> {
         loop {
             let ok: bool = call(&ready, &kind.plugin, "ready", (svc.clone(), ctx.clone())).await?;
             if ok {
-                return Ok(Some(report));
+                return Ok(());
+            }
+            if let Some(container) = container
+                && self.exited(container).await?
+            {
+                let reason = "the container exited before it was ready";
+                return Err(self.container_failure(container, reason).await);
             }
             if started.elapsed() >= Duration::from_secs(timeout) {
-                return Err(Failure::node(format!("not ready after {timeout}s")));
+                let reason = format!("not ready after {timeout}s");
+                return Err(match container {
+                    Some(container) => self.container_failure(container, &reason).await,
+                    None => Failure::node(reason),
+                });
             }
             tokio::time::sleep(SERVICE_POLL).await;
+        }
+    }
+
+    async fn exited(&self, container: &ContainerRef) -> Result<bool, Failure> {
+        let project = ComposeProject::open(&self.app.paths.state_dir, &container.project)?;
+        let states = ps(&project).await?;
+        Ok(states
+            .iter()
+            .any(|state| state.service == container.service && state.exited()))
+    }
+
+    async fn container_failure(&self, container: &ContainerRef, reason: &str) -> Failure {
+        let tail = match ComposeProject::open(&self.app.paths.state_dir, &container.project) {
+            Ok(project) => log_tail(&project, &container.service, LOG_TAIL_LINES).await,
+            Err(err) => Err(err),
+        };
+        Failure::Node {
+            reason: reason.to_string(),
+            log_tail: tail
+                .unwrap_or_else(|err| vec![format!("cannot read the container log: {err}")]),
         }
     }
 

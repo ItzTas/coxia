@@ -5,6 +5,7 @@ use crate::lua::LuaCtx;
 use crate::plugins::{PluginError, RunnerImpl, call};
 use crate::state::{EnvState, StateStore};
 
+use super::containers::containers_alive;
 use super::types::RunnerError;
 
 pub struct Runners<'a> {
@@ -97,6 +98,13 @@ impl<'a> Runners<'a> {
     }
 
     pub async fn env_alive(&self, state: &EnvState) -> Result<bool, RunnerError> {
+        if self.processes_alive(state).await? {
+            return Ok(true);
+        }
+        Ok(containers_alive(&self.app.paths.state_dir, state).await?)
+    }
+
+    async fn processes_alive(&self, state: &EnvState) -> Result<bool, RunnerError> {
         for node in state.nodes.values() {
             let Some(runner) = &node.runner else {
                 continue;

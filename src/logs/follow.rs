@@ -1,11 +1,14 @@
+use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
-use super::{LogEntry, LogsError};
+use super::{ContainerLog, LogEntry, LogsError};
 use crate::ready::split_timestamp;
 
 pub const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -117,20 +120,32 @@ impl Tail {
 }
 
 pub async fn follow(
-    tails: &mut [Tail],
+    tails: &mut BTreeMap<usize, Tail>,
+    containers: Vec<ContainerLog>,
     mut emit: impl FnMut(usize, LogEntry) -> Result<(), LogsError>,
 ) -> Result<(), LogsError> {
     let mut interval = tokio::time::interval(POLL_INTERVAL);
     let mut interrupt = signal(SignalKind::interrupt())?;
+    let (sender, mut lines) = mpsc::unbounded_channel();
+    let mut pumps = JoinSet::new();
+    for container in containers {
+        pumps.spawn(container.pump(sender.clone()));
+    }
+    drop(sender);
     loop {
-        for (index, tail) in tails.iter_mut().enumerate() {
+        for (index, tail) in tails.iter_mut() {
             for entry in tail.poll()? {
-                emit(index, entry)?;
+                emit(*index, entry)?;
             }
         }
         tokio::select! {
-            _ = interval.tick() => {}
+            biased;
             _ = interrupt.recv() => return Ok(()),
+            Some(line) = lines.recv() => {
+                let (index, entry) = line?;
+                emit(index, entry)?;
+            }
+            _ = interval.tick() => {}
         }
     }
 }

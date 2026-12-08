@@ -5,16 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Stdio;
 
+use rustix::process::{Pid, Signal, kill_process_group};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use crate::config::ServiceDef;
-use crate::state::{check_name, read_json, write_json};
+use crate::state::{StateError, check_name, read_json, write_json};
 
 pub use ps::parse_ps;
-pub use types::{ComposeError, ComposeOutput, ComposeProject, ContainerState};
+pub use types::{ComposeError, ComposeOutput, ComposeProject, ContainerRef, ContainerState};
 
 const PREFIX_VAR: &str = "COXIA_COMPOSE_PREFIX";
 const DEFAULT_PREFIX: &str = "coxia";
@@ -99,20 +100,27 @@ impl ComposeProject {
     }
 }
 
+fn prepare<'a>(
+    command: &'a mut Command,
+    project: &ComposeProject,
+    args: &[&str],
+) -> &'a mut Command {
+    command
+        .args(["compose", "-p", &project.name, "-f"])
+        .arg(&project.file)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+}
+
 async fn run(
     mut command: Command,
     project: &ComposeProject,
     args: &[&str],
     stdin: Option<&str>,
 ) -> Result<ComposeOutput, ComposeError> {
-    command
-        .args(["compose", "-p", &project.name, "-f"])
-        .arg(&project.file)
-        .args(args)
-        .stdin(stdin.map_or_else(Stdio::null, |_| Stdio::piped()))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    prepare(&mut command, project, args).stdin(stdin.map_or_else(Stdio::null, |_| Stdio::piped()));
     let mut child = command.spawn().map_err(ComposeError::Spawn)?;
     let pipe = child.stdin.take();
     let input = stdin.unwrap_or_default().as_bytes();
@@ -126,7 +134,7 @@ async fn run(
         }
     };
     let (fed, output) = tokio::join!(feed, child.wait_with_output());
-    fed.map_err(ComposeError::Stdin)?;
+    fed.map_err(ComposeError::Pipe)?;
     let output = output.map_err(ComposeError::Spawn)?;
     Ok(ComposeOutput {
         code: output.status.code().unwrap_or(-1),
@@ -142,6 +150,14 @@ fn full_args(project: &ComposeProject, args: &[&str]) -> Vec<String> {
         .chain(args)
         .map(|arg| arg.to_string())
         .collect()
+}
+
+fn failed(project: &ComposeProject, args: &[&str], code: i32, stderr: String) -> ComposeError {
+    ComposeError::Failed {
+        args: full_args(project, args),
+        code,
+        stderr,
+    }
 }
 
 pub async fn compose(
@@ -160,11 +176,7 @@ async fn checked(
     if output.code == 0 {
         return Ok(output);
     }
-    Err(ComposeError::Failed {
-        args: full_args(project, args),
-        code: output.code,
-        stderr: output.stderr,
-    })
+    Err(failed(project, args, output.code, output.stderr))
 }
 
 pub async fn exec(
@@ -176,6 +188,112 @@ pub async fn exec(
     let mut args = vec!["exec", "-T", service];
     args.extend(argv.iter().map(String::as_str));
     run(Command::new(DOCKER), project, &args, stdin).await
+}
+
+pub async fn check_service(
+    project: &ComposeProject,
+    service: &str,
+    definition: &Value,
+) -> Result<(), ComposeError> {
+    let staged = ComposeProject {
+        name: project.name.clone(),
+        file: project
+            .file
+            .with_file_name(format!(".{}.{service}.check.json", project.name)),
+        services: BTreeMap::from([(service.to_string(), definition.clone())]),
+    };
+    staged.write()?;
+    let checked = compose(&staged, &["config", "-q"]).await;
+    let removed = std::fs::remove_file(&staged.file).map_err(|source| StateError::Io {
+        file: staged.file.clone(),
+        source,
+    });
+    checked?;
+    removed?;
+    Ok(())
+}
+
+pub async fn log_tail(
+    project: &ComposeProject,
+    service: &str,
+    lines: usize,
+) -> Result<Vec<String>, ComposeError> {
+    let count = lines.to_string();
+    let output = compose(
+        project,
+        &["logs", "--no-log-prefix", "--tail", &count, service],
+    )
+    .await?;
+    Ok(output.stdout.lines().map(str::to_string).collect())
+}
+
+pub async fn ps(project: &ComposeProject) -> Result<Vec<ContainerState>, ComposeError> {
+    if !project.file.exists() {
+        return Ok(Vec::new());
+    }
+    let output = compose(project, &["ps", "--all", "--format", "json"]).await?;
+    parse_ps(&output.stdout)
+}
+
+pub async fn ps_many(
+    state_dir: &Path,
+    names: BTreeSet<String>,
+) -> Result<BTreeMap<String, Vec<ContainerState>>, ComposeError> {
+    let mut tasks = Vec::new();
+    for name in names {
+        let project = ComposeProject::open(state_dir, &name)?;
+        tasks.push((name, tokio::spawn(async move { ps(&project).await })));
+    }
+    let mut states = BTreeMap::new();
+    for (name, task) in tasks {
+        states.insert(name, task.await??);
+    }
+    Ok(states)
+}
+
+struct GroupKill(Option<Pid>);
+
+impl Drop for GroupKill {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.0 {
+            let _ = kill_process_group(pgid, Signal::KILL);
+        }
+    }
+}
+
+pub async fn stream(
+    project: &ComposeProject,
+    args: &[&str],
+    mut line: impl FnMut(String),
+) -> Result<(), ComposeError> {
+    let mut command = Command::new(DOCKER);
+    prepare(&mut command, project, args)
+        .stdin(Stdio::null())
+        .process_group(0);
+    let mut child = command.spawn().map_err(ComposeError::Spawn)?;
+    let mut group = GroupKill(child.id().and_then(|id| Pid::from_raw(id as i32)));
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let read_out = async {
+        let mut segments = BufReader::new(stdout).split(b'\n');
+        while let Some(bytes) = segments.next_segment().await? {
+            line(String::from_utf8_lossy(&bytes).into_owned());
+        }
+        Ok(())
+    };
+    let read_err = async {
+        let mut text = String::new();
+        stderr.read_to_string(&mut text).await.map(|_| text)
+    };
+    let (read, errors) = tokio::join!(read_out, read_err);
+    read.map_err(ComposeError::Pipe)?;
+    let errors = errors.map_err(ComposeError::Pipe)?;
+    let status = child.wait().await.map_err(ComposeError::Spawn)?;
+    group.0 = None;
+    if status.success() {
+        return Ok(());
+    }
+    Err(failed(project, args, status.code().unwrap_or(-1), errors))
 }
 
 #[cfg(test)]

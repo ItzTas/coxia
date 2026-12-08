@@ -49,6 +49,13 @@ impl<'a> Pool<'a> {
     }
 }
 
+fn has_shared_service(app: &App, graph: &Graph) -> bool {
+    graph.nodes().any(|node| match node {
+        NodeId::Service(name) => app.config.services.get(name).is_some_and(|def| def.shared),
+        _ => false,
+    })
+}
+
 fn required_envs(app: &App, graph: &Graph, env: &str) -> Vec<String> {
     let known = graph.envs();
     app.config.envs[env]
@@ -137,6 +144,10 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
         .iter()
         .map(|name| store.lock_env(name))
         .collect::<Result<Vec<_>, _>>()?;
+    let _shared = match has_shared_service(app, &graph) {
+        true => Some(store.lock_shared()?),
+        false => None,
+    };
     let states = prepare(app, &store, &graph, env).await?;
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let run = Run {

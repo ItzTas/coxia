@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::*;
-use crate::config::{ProcessDef, Vars};
+use crate::config::{ProcessDef, ServiceDef, Vars};
 
 fn process(name: &str) -> ProcessDef {
     ProcessDef {
@@ -59,10 +59,55 @@ fn no_hide() -> BTreeMap<String, Vec<String>> {
     BTreeMap::new()
 }
 
+fn no_containers() -> BTreeMap<String, LogSource> {
+    BTreeMap::new()
+}
+
+fn container(name: &str, project: &str) -> LogSource {
+    LogSource::Container {
+        name: name.into(),
+        project: project.into(),
+        service: name.into(),
+    }
+}
+
+fn service(lua: &mlua::Lua, name: &str) -> ServiceDef {
+    ServiceDef {
+        name: name.into(),
+        origin: PathBuf::new(),
+        kind: "k".into(),
+        shared: false,
+        keep: false,
+        options: lua.create_table().unwrap(),
+    }
+}
+
+fn service_node(handle: serde_json::Value) -> crate::state::NodeState {
+    crate::state::NodeState {
+        id: "service:kc".into(),
+        status: crate::state::NodeStatus::Ready,
+        runner: None,
+        handle,
+        url: None,
+        log: None,
+        stop_grace_secs: 0,
+        started_at_ms: 0,
+        start_order: 0,
+    }
+}
+
 #[test]
 fn every_process_is_selected_when_nothing_is_configured() {
     let def = env(&["api", "web"], LogsDef::default());
-    let sources = resolve_sources(Path::new("/l"), Some(&def), None, &[], &[]).unwrap();
+    let sources = resolve_sources(
+        Path::new("/l"),
+        Some(&def),
+        None,
+        &no_containers(),
+        &[],
+        &[],
+    )
+    .unwrap();
     assert_eq!(names(&sources), ["api", "web"]);
     assert_eq!(
         sources[0],
@@ -80,9 +125,24 @@ fn default_selection_used_without_names() {
         ..LogsDef::default()
     };
     let def = env(&["api", "web"], logs);
-    let sources = resolve_sources(Path::new("/l"), Some(&def), None, &[], &[]).unwrap();
+    let sources = resolve_sources(
+        Path::new("/l"),
+        Some(&def),
+        None,
+        &no_containers(),
+        &[],
+        &[],
+    )
+    .unwrap();
     assert_eq!(names(&sources), ["web"]);
-    let given = resolve_sources(Path::new("/l"), Some(&def), None, &strings(&["api"]), &[]);
+    let given = resolve_sources(
+        Path::new("/l"),
+        Some(&def),
+        None,
+        &no_containers(),
+        &strings(&["api"]),
+        &[],
+    );
     assert_eq!(names(&given.unwrap()), ["api"]);
 }
 
@@ -97,6 +157,7 @@ fn view_expands_to_members() {
         Path::new("/l"),
         Some(&def),
         None,
+        &no_containers(),
         &strings(&["backend", "api"]),
         &[],
     )
@@ -115,6 +176,7 @@ fn except_removes_sources() {
         Path::new("/l"),
         Some(&def),
         None,
+        &no_containers(),
         &[],
         &strings(&["db", "noisy"]),
     )
@@ -129,8 +191,15 @@ fn unknown_name_lists_accepted() {
         ..LogsDef::default()
     };
     let def = env(&["api"], logs);
-    let err =
-        resolve_sources(Path::new("/l"), Some(&def), None, &strings(&["nope"]), &[]).unwrap_err();
+    let err = resolve_sources(
+        Path::new("/l"),
+        Some(&def),
+        None,
+        &no_containers(),
+        &strings(&["nope"]),
+        &[],
+    )
+    .unwrap_err();
     assert!(matches!(&err, LogsError::UnknownName { name, .. } if name == "nope"));
     assert_eq!(
         err.to_string(),
@@ -155,7 +224,15 @@ fn recorded_log_wins_and_state_only_envs_list_their_logs() {
     state.nodes.insert(node.id.clone(), node.clone());
     node.id = "service:db".into();
     state.nodes.insert(node.id.clone(), node);
-    let from_state = resolve_sources(Path::new("/l"), None, Some(&state), &[], &[]).unwrap();
+    let from_state = resolve_sources(
+        Path::new("/l"),
+        None,
+        Some(&state),
+        &no_containers(),
+        &[],
+        &[],
+    )
+    .unwrap();
     assert_eq!(
         from_state,
         [LogSource::File {
@@ -164,7 +241,15 @@ fn recorded_log_wins_and_state_only_envs_list_their_logs() {
         }]
     );
     let def = env(&["api", "web"], LogsDef::default());
-    let both = resolve_sources(Path::new("/l"), Some(&def), Some(&state), &[], &[]).unwrap();
+    let both = resolve_sources(
+        Path::new("/l"),
+        Some(&def),
+        Some(&state),
+        &no_containers(),
+        &[],
+        &[],
+    )
+    .unwrap();
     assert_eq!(
         both,
         [
@@ -177,6 +262,87 @@ fn recorded_log_wins_and_state_only_envs_list_their_logs() {
                 path: PathBuf::from("/l/web.log")
             }
         ]
+    );
+}
+
+#[test]
+fn services_with_a_container_are_log_sources_next_to_processes() {
+    let def = env(&["api"], LogsDef::default());
+    let containers = BTreeMap::from([("db".to_string(), container("db", "coxia-e"))]);
+    let all = resolve_sources(Path::new("/l"), Some(&def), None, &containers, &[], &[]).unwrap();
+    assert_eq!(names(&all), ["api", "db"]);
+    let picked = resolve_sources(
+        Path::new("/l"),
+        Some(&def),
+        None,
+        &containers,
+        &strings(&["db"]),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(picked, [container("db", "coxia-e")]);
+    let err = resolve_sources(
+        Path::new("/l"),
+        Some(&def),
+        None,
+        &containers,
+        &strings(&["nope"]),
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "unknown log source `nope`, accepted: api, db"
+    );
+}
+
+#[test]
+fn containers_come_from_the_compose_file_and_from_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = crate::compose::ComposeProject {
+        name: "coxia-e".into(),
+        file: dir.path().join("compose/coxia-e.json"),
+        services: BTreeMap::from([("pg".to_string(), serde_json::json!({ "image": "x" }))]),
+    };
+    project.write().unwrap();
+    let lua = mlua::Lua::new();
+    let services = BTreeMap::from([
+        ("pg".to_string(), service(&lua, "pg")),
+        ("kc".to_string(), service(&lua, "kc")),
+    ]);
+    let mut def = env(&[], LogsDef::default());
+    def.requires = strings(&["pg", "kc"]);
+    let from_file = known_containers(dir.path(), &services, "e", Some(&def), None).unwrap();
+    assert_eq!(
+        from_file.into_values().collect::<Vec<_>>(),
+        [container("pg", "coxia-e")]
+    );
+    let mut state = crate::state::EnvState::new("e");
+    let handle = serde_json::json!({ "project": "coxia-shared", "service": "kc", "shared": true });
+    state
+        .nodes
+        .insert("service:kc".into(), service_node(handle));
+    let both = known_containers(dir.path(), &services, "e", Some(&def), Some(&state)).unwrap();
+    assert_eq!(
+        both.into_values().collect::<Vec<_>>(),
+        [container("kc", "coxia-shared"), container("pg", "coxia-e")]
+    );
+    let state_only = known_containers(dir.path(), &services, "e", None, Some(&state)).unwrap();
+    assert_eq!(
+        state_only.into_values().collect::<Vec<_>>(),
+        [container("kc", "coxia-shared")]
+    );
+}
+
+#[test]
+fn container_logs_ask_compose_for_the_window() {
+    assert_eq!(
+        container_log_args("pg", false, None),
+        ["logs", "--no-log-prefix", "pg"]
+    );
+    assert_eq!(
+        container_log_args("pg", true, Some(Duration::from_secs(600))),
+        ["logs", "-f", "--since", "600s", "--no-log-prefix", "pg"]
     );
 }
 

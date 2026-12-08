@@ -1,3 +1,4 @@
+mod container;
 mod follow;
 mod types;
 
@@ -8,9 +9,11 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::config::{EnvDef, LogsDef};
+use crate::compose::{ComposeProject, ContainerRef, project_name};
+use crate::config::{EnvDef, LogsDef, ServiceDef};
 use crate::state::EnvState;
 
+pub use container::{ContainerLog, container_log_args};
 pub use follow::{Tail, follow};
 pub use types::{LogEntry, LogSource, LogsError};
 
@@ -68,26 +71,26 @@ fn known_processes(
 fn expand<'a>(
     name: &'a str,
     views: &'a BTreeMap<String, Vec<String>>,
-    processes: &BTreeMap<String, std::path::PathBuf>,
+    known: &BTreeMap<String, LogSource>,
 ) -> Result<Vec<&'a str>, LogsError> {
     if let Some(members) = views.get(name) {
         let expanded = members
             .iter()
-            .map(|member| expand_process(member, views, processes));
+            .map(|member| expand_process(member, views, known));
         return expanded.collect();
     }
-    Ok(vec![expand_process(name, views, processes)?])
+    Ok(vec![expand_process(name, views, known)?])
 }
 
 fn expand_process<'a>(
     name: &'a str,
     views: &BTreeMap<String, Vec<String>>,
-    processes: &BTreeMap<String, std::path::PathBuf>,
+    known: &BTreeMap<String, LogSource>,
 ) -> Result<&'a str, LogsError> {
-    if processes.contains_key(name) {
+    if known.contains_key(name) {
         return Ok(name);
     }
-    let accepted = processes.keys().chain(views.keys()).cloned().collect();
+    let accepted = known.keys().chain(views.keys()).cloned().collect();
     Err(LogsError::UnknownName {
         name: name.to_string(),
         accepted,
@@ -97,42 +100,83 @@ fn expand_process<'a>(
 fn expand_all<'a>(
     names: &'a [String],
     views: &'a BTreeMap<String, Vec<String>>,
-    processes: &BTreeMap<String, std::path::PathBuf>,
+    known: &BTreeMap<String, LogSource>,
 ) -> Result<Vec<&'a str>, LogsError> {
     let mut all = Vec::new();
     for name in names {
-        all.extend(expand(name, views, processes)?);
+        all.extend(expand(name, views, known)?);
     }
     Ok(all)
+}
+
+fn container_source(project: String, service: &str) -> LogSource {
+    LogSource::Container {
+        name: service.to_string(),
+        project,
+        service: service.to_string(),
+    }
+}
+
+pub fn known_containers(
+    state_dir: &Path,
+    services: &BTreeMap<String, ServiceDef>,
+    env_name: &str,
+    env: Option<&EnvDef>,
+    state: Option<&EnvState>,
+) -> Result<BTreeMap<String, LogSource>, LogsError> {
+    let mut found: BTreeMap<String, LogSource> = state
+        .into_iter()
+        .flat_map(|state| state.nodes.values())
+        .filter_map(ContainerRef::of)
+        .map(|container| {
+            let source = container_source(container.project, &container.service);
+            (container.service, source)
+        })
+        .collect();
+    let required = env
+        .into_iter()
+        .flat_map(|env| &env.requires)
+        .filter_map(|name| services.get(name))
+        .filter(|def| !found.contains_key(&def.name))
+        .collect::<Vec<_>>();
+    for def in required {
+        let project = ComposeProject::open(state_dir, &project_name(def, env_name))?;
+        if project.services.contains_key(&def.name) {
+            found.insert(def.name.clone(), container_source(project.name, &def.name));
+        }
+    }
+    Ok(found)
 }
 
 pub fn resolve_sources(
     logs_dir: &Path,
     env: Option<&EnvDef>,
     state: Option<&EnvState>,
+    containers: &BTreeMap<String, LogSource>,
     names: &[String],
     except: &[String],
 ) -> Result<Vec<LogSource>, LogsError> {
     let empty = LogsDef::default();
     let logs = env.map_or(&empty, |env| &env.logs);
-    let processes = known_processes(logs_dir, env, state);
+    let mut known = containers.clone();
+    let processes = known_processes(logs_dir, env, state)
+        .into_iter()
+        .map(|(name, path)| (name.clone(), LogSource::File { name, path }));
+    known.extend(processes);
     let requested = match names.is_empty() {
         true => &logs.default,
         false => names,
     };
     let selected: Vec<&str> = match requested.is_empty() {
-        true => processes.keys().map(String::as_str).collect(),
-        false => expand_all(requested, &logs.views, &processes)?,
+        true => known.keys().map(String::as_str).collect(),
+        false => expand_all(requested, &logs.views, &known)?,
     };
-    let removed = expand_all(except, &logs.views, &processes)?;
+    let removed = expand_all(except, &logs.views, &known)?;
     let mut seen = BTreeSet::new();
     Ok(selected
         .into_iter()
         .filter(|name| !removed.contains(name) && seen.insert(*name))
-        .map(|name| LogSource::File {
-            name: name.to_string(),
-            path: processes[name].clone(),
-        })
+        .map(|name| known[name].clone())
         .collect())
 }
 
