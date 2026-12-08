@@ -98,7 +98,14 @@ pub fn alive(handle: &ProcHandle) -> bool {
     if handle.pgid <= 1 {
         return false;
     }
-    let leader_matches = read_stat(handle.pgid).is_none_or(|s| s.start_ticks == handle.start_ticks);
+    let leader = read_stat(handle.pgid);
+    let leads_group = |stat: &Stat| {
+        stat.state != 'Z' && stat.pgrp == handle.pgid && stat.start_ticks == handle.start_ticks
+    };
+    if leader.as_ref().is_some_and(leads_group) {
+        return true;
+    }
+    let leader_matches = leader.is_none_or(|s| s.start_ticks == handle.start_ticks);
     leader_matches && group_has_live_member(handle.pgid)
 }
 

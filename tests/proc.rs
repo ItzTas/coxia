@@ -80,6 +80,25 @@ fn stop_kills_the_whole_group() {
 }
 
 #[test]
+fn alive_of_a_live_leader_does_not_scan_every_process() {
+    let dir = tempfile::tempdir().unwrap();
+    runtime().block_on(async {
+        let log = dir.path().join("out.log");
+        let handle = spawn(&spec("sleep 300", dir.path(), log), Path::new(EXE))
+            .await
+            .unwrap();
+        wait_for_members(handle.pgid, 1).await;
+        let started = std::time::Instant::now();
+        for _ in 0..1000 {
+            assert!(alive(&handle));
+        }
+        let elapsed = started.elapsed();
+        stop(&handle, Duration::from_secs(2)).await.unwrap();
+        assert!(elapsed < Duration::from_millis(100), "{elapsed:?}");
+    });
+}
+
+#[test]
 fn output_goes_to_log_with_timestamps() {
     let dir = tempfile::tempdir().unwrap();
     runtime().block_on(async {
