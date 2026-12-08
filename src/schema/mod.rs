@@ -240,11 +240,36 @@ fn check_list(elem: &Schema, value: &Value, path: &str) -> Result<(), SchemaErro
     let Value::Table(table) = value else {
         return Err(wrong_type(path, "list", value.type_name()));
     };
+    let entries = read_entries(table)?.len();
+    if entries != table.raw_len() {
+        return Err(wrong_type(path, "list", "table"));
+    }
     for (index, item) in table.sequence_values::<Value>().enumerate() {
         let item = item.map_err(|err| SchemaError::BadSchema(err.to_string()))?;
         elem.check(&item, &format!("{path}[{}]", index + 1))?;
     }
     Ok(())
+}
+
+pub trait FieldType: FromLua {
+    const NAME: &'static str;
+}
+
+macro_rules! field_types {
+    ($($ty:ty => $name:literal),* $(,)?) => {
+        $(impl FieldType for $ty {
+            const NAME: &'static str = $name;
+        })*
+    };
+}
+
+field_types! {
+    String => "string",
+    i64 => "integer",
+    f64 => "number",
+    bool => "boolean",
+    Table => "table",
+    mlua::Function => "function",
 }
 
 pub struct Fields {
@@ -262,7 +287,7 @@ impl Fields {
         }
     }
 
-    pub fn req<T: FromLua>(&mut self, key: &str) -> Result<T, SchemaError> {
+    pub fn req<T: FieldType>(&mut self, key: &str) -> Result<T, SchemaError> {
         let value = self.take(key)?;
         if value.is_nil() {
             return Err(SchemaError::Missing {
@@ -273,7 +298,7 @@ impl Fields {
         self.convert(key, value.type_name())
     }
 
-    pub fn opt<T: FromLua>(&mut self, key: &str) -> Result<Option<T>, SchemaError> {
+    pub fn opt<T: FieldType>(&mut self, key: &str) -> Result<Option<T>, SchemaError> {
         let value = self.take(key)?;
         if value.is_nil() {
             return Ok(None);
@@ -302,14 +327,10 @@ impl Fields {
             .map_err(|err| SchemaError::BadSchema(err.to_string()))
     }
 
-    fn convert<T: FromLua>(&self, key: &str, found: &str) -> Result<T, SchemaError> {
-        self.table.get::<T>(key).map_err(|_| {
-            wrong_type(
-                &join_key(&self.path, key),
-                std::any::type_name::<T>(),
-                found,
-            )
-        })
+    fn convert<T: FieldType>(&self, key: &str, found: &str) -> Result<T, SchemaError> {
+        self.table
+            .get::<T>(key)
+            .map_err(|_| wrong_type(&join_key(&self.path, key), T::NAME, found))
     }
 }
 
@@ -423,6 +444,40 @@ mod tests {
                 found: "integer".into(),
             }
         );
+    }
+
+    #[test]
+    fn list_rejects_map_holes_and_extra_keys() {
+        let lua = Lua::new();
+        lua.globals().set("schema", install(&lua).unwrap()).unwrap();
+        let list = schema(&lua, r#"schema.list("string")"#);
+        for code in [
+            r#"{ id = "x" }"#,
+            r#"{ "a", nil, "c" }"#,
+            r#"{ "a", extra = "b" }"#,
+        ] {
+            assert_eq!(
+                list.check(&eval(&lua, code), "xs").unwrap_err(),
+                SchemaError::WrongType {
+                    path: "xs".into(),
+                    expected: "list".into(),
+                    found: "table".into()
+                },
+                "{code}"
+            );
+        }
+        assert!(list.check(&eval(&lua, "{}"), "xs").is_ok());
+    }
+
+    #[test]
+    fn fields_wrong_type_names_the_lua_type() {
+        let lua = Lua::new();
+        let Value::Table(table) = eval(&lua, "{ port = \"x\" }") else {
+            panic!("not a table");
+        };
+        let mut fields = Fields::new(table, "env");
+        let err = fields.req::<i64>("port").unwrap_err();
+        assert_eq!(err.to_string(), "env.port: expected integer, found string");
     }
 
     #[test]
