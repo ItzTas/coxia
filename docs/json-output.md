@@ -1,0 +1,134 @@
+# JSON output
+
+Every command that takes `--json` prints one JSON document on stdout, with `"version": 1` as a top-level field. The one exception is `coxia logs --json`, which prints one document per line. Warnings and errors still go to stderr as plain text, and the exit code means the same thing as without `--json` (see the README).
+
+Do not rely on key order. A field that can be absent is `null`, except where noted.
+
+## Node ids
+
+Nodes in `up`, `down` and `status` have an `id`:
+
+| Id | Meaning |
+| --- | --- |
+| `process:<name>@<env>` | A process. |
+| `service:<name>` | A service container, or a service whose kind has no container. |
+
+## Node status
+
+`status` is one of `"starting"`, `"ready"`, `"stopped"`, `"failed"`.
+
+## coxia up
+
+```json
+{
+  "version": 1,
+  "env": "shop",
+  "nodes": [
+    { "id": "process:api@shop", "status": "ready", "runner": "background", "url": "http://localhost:8080" },
+    { "id": "service:postgres", "status": "ready", "runner": null, "url": null }
+  ],
+  "summary": ["users: admin/admin"]
+}
+```
+
+`nodes` are the processes and services that were brought up, in start order, and always have status `ready`. `runner` is null for services. `summary` holds the lines plugins add (for example the Keycloak users) and is `[]` when there are none.
+
+If an `after_up` hook fails, the document is still printed and the exit code is 1.
+
+## coxia down
+
+```json
+{
+  "version": 1,
+  "env": "shop",
+  "nodes": [
+    { "id": "process:web@shop", "status": "stopped", "runner": "background", "url": null }
+  ],
+  "kept": [
+    { "id": "service:postgres", "held_by": ["other-env"], "keep": false }
+  ],
+  "summary": []
+}
+```
+
+`nodes` are what was stopped, in stop order, with status `stopped`. `kept` lists shared services left running: `held_by` names the envs still using them, and `keep` is true when the service sets `keep = true`. `summary` is always `[]`. An env that was started only to serve this one and stopped with it is reported in its own entries inside `nodes`.
+
+## coxia status
+
+```json
+{
+  "version": 1,
+  "envs": [
+    {
+      "env": "shop",
+      "nodes": [
+        { "id": "process:api@shop", "status": "ready", "runner": "background", "url": null, "alive": true }
+      ]
+    }
+  ]
+}
+```
+
+`alive` is true or false for processes and containers, and `null` for a service kind that has no container. A node recorded as `ready` or `starting` whose process or container is gone is reported as `stopped`. With an env argument that has no recorded state, the env appears with `"nodes": []`.
+
+## coxia list
+
+```json
+{
+  "version": 1,
+  "envs": [
+    { "name": "shop-web", "groups": ["shop"], "running": false, "here": true }
+  ]
+}
+```
+
+`running` is true when the env has any node that is not stopped in its state file. `here` is true when the env's `applies` patterns match the current directory. With `--json` there is no `live` field; it appears only in the entries a `--format` function receives.
+
+## coxia plugins
+
+```json
+{
+  "version": 1,
+  "plugins": [
+    {
+      "name": "tmux",
+      "source": "builtin",
+      "provides": {
+        "runners": ["tmux"],
+        "kinds": [],
+        "commands": ["tmux attach"],
+        "formats": ["tmux-status"],
+        "hooks": ["before_up", "after_down"]
+      }
+    }
+  ]
+}
+```
+
+`source` is `"builtin"` or the path of the plugin folder. Plugins are listed in load order.
+
+## coxia logs
+
+One line per log line:
+
+```json
+{"version":1,"source":"api","ts_ms":1796739071568,"line":"hello"}
+```
+
+`source` is the process or service name. `ts_ms` is the Unix time in milliseconds, or `null` for a line that carries no timestamp. Output is not colored and `--timestamps` is ignored.
+
+## coxia exclude
+
+```json
+{ "version": 1, "added": ["/.coxia.lua", "/.env.local"] }
+```
+
+`added` holds the patterns written to `.git/info/exclude` this time, anchored to the repository root. It is `[]` when everything was already there.
+
+## coxia allow and coxia deny
+
+```json
+{ "version": 1, "path": "/home/me/code/shop-api/.coxia.lua", "trusted": true }
+```
+
+`path` is the resolved file. `trusted` is true for `allow` and false for `deny`.
