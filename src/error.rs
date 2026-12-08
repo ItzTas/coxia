@@ -21,6 +21,14 @@ pub enum Error {
     State(#[from] crate::state::StateError),
     #[error(transparent)]
     Select(#[from] crate::select::SelectError),
+    #[error(transparent)]
+    Graph(Box<crate::graph::GraphError>),
+}
+
+impl From<crate::graph::GraphError> for Error {
+    fn from(err: crate::graph::GraphError) -> Error {
+        Error::Graph(Box::new(err))
+    }
 }
 
 impl Error {
@@ -38,6 +46,10 @@ impl Error {
             Error::Trust(_) => 1,
             Error::State(_) => 1,
             Error::Select(_) => 2,
+            Error::Graph(err) => match **err {
+                crate::graph::GraphError::Plugin(crate::plugins::PluginError::Call { .. }) => 1,
+                _ => 2,
+            },
         }
     }
 }
