@@ -137,10 +137,10 @@ fn render_value(value: &str) -> String {
     if is_bare(value) {
         return value.to_string();
     }
-    if value.contains(['$', '`', '"', '\\']) {
+    if value.contains(['$', '`', '"', '\\', '\n']) {
         return format!("'{}'", value.replace('\'', "'\\''"));
     }
-    format!("\"{}\"", value.replace('\n', "\\n"))
+    format!("\"{value}\"")
 }
 
 fn render_lines(vars: &BTreeMap<String, String>) -> String {

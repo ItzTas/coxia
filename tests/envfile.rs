@@ -189,7 +189,7 @@ fn env_file_quotes_only_values_that_need_it() {
         "BARE=http://h:1/a-b@c_d.e",
         "DOLLAR='Pa$$w0rd'",
         "EMPTY=",
-        "LINES=\"x\\ny\"",
+        "LINES='x\ny'",
         "MIXED='it'\\''s $HOME'",
         "QUOTE='a \"b\"'",
         "SLASH='a\\b'",
@@ -212,6 +212,8 @@ fn env_file_values_survive_sourcing_by_sh() {
         ("TICK", "a`id`b"),
         ("APOSTROPHE", "it's"),
         ("MIXED", "it's $HOME \"q\" a\\b `x`"),
+        ("LINES", "x\ny"),
+        ("QUOTED_LINES", "it's\nfine"),
     ];
     write_env_files(&process(&root, &[".env"]), &vars(&cases)).unwrap();
     for (key, value) in cases {
