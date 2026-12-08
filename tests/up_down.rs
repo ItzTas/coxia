@@ -501,6 +501,40 @@ fn down_inside_a_repo_whose_file_lost_its_trust_stops_the_env() {
 }
 
 #[test]
+fn unnamed_down_where_no_env_applies_lists_the_envs_with_state() {
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    sandbox.write_config("");
+    let repo = sandbox.dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let file = repo.join(".coxia.lua");
+    let process = sleeper(&sandbox, "");
+    std::fs::write(
+        &file,
+        format!(r#"env "r" {{ processes = {{ p = {{ {process} }} }} }}"#),
+    )
+    .unwrap();
+    let allowed = sandbox.coxia(&["allow", file.to_str().unwrap()]);
+    assert!(allowed.status.success(), "{}", stderr(&allowed));
+    assert!(sandbox.coxia_in(&repo, &["up", "r"]).status.success());
+    std::fs::write(
+        &file,
+        format!("-- edited\n{}", std::fs::read_to_string(&file).unwrap()),
+    )
+    .unwrap();
+
+    let out = sandbox.coxia_in(&repo, &["down"]);
+
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("envs with state: r"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(alive(&node_handle(&sandbox, "r", "p")));
+}
+
+#[test]
 fn down_without_a_name_or_a_loadable_config_lists_the_envs_with_state() {
     let sandbox = Sandbox::new();
     let _cleanup = Cleanup(&sandbox);

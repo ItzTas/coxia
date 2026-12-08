@@ -9,7 +9,7 @@ use crate::cli::commands::up_cmd::hook_result;
 use crate::error::Error;
 use crate::orchestrator::down;
 use crate::paths::Paths;
-use crate::select::{require_known, resolve_env};
+use crate::select::{SelectError, require_known, resolve_env};
 use crate::state::StateStore;
 
 #[derive(Debug, Args)]
@@ -39,7 +39,7 @@ async fn load() -> Result<(App, bool), Error> {
     }
 }
 
-fn unnamed(app: &App) -> Error {
+fn unnamed(app: &App, reason: &str) -> Error {
     let names = match StateStore::open(&app.paths).and_then(|store| store.env_names()) {
         Ok(names) => names,
         Err(err) => return err.into(),
@@ -48,9 +48,7 @@ fn unnamed(app: &App) -> Error {
         true => "no env has state".to_string(),
         false => format!("envs with state: {}", names.join(", ")),
     };
-    Error::Usage(format!(
-        "the config did not load, so name the env to stop ({listed})"
-    ))
+    Error::Usage(format!("{reason}, so name the env to stop ({listed})"))
 }
 
 fn target(app: &App, env: Option<String>, config_loaded: bool) -> Result<String, Error> {
@@ -59,8 +57,11 @@ fn target(app: &App, env: Option<String>, config_loaded: bool) -> Result<String,
             require_known(app, &env)?;
             Ok(env)
         }
-        (None, true) => Ok(resolve_env(app, None, std::io::stdin().is_terminal())?),
-        (None, false) => Err(unnamed(app)),
+        (None, true) => match resolve_env(app, None, std::io::stdin().is_terminal()) {
+            Err(err @ SelectError::NoneHere { .. }) => Err(unnamed(app, &err.to_string())),
+            resolved => Ok(resolved?),
+        },
+        (None, false) => Err(unnamed(app, "the config did not load")),
     }
 }
 
