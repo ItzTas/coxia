@@ -55,7 +55,7 @@ coxia down
 | Per-repository config | `.coxia.lua`, found by walking up from the current directory |
 | State | `$XDG_STATE_HOME/coxia` (default `~/.local/state/coxia`) |
 
-The state directory holds `envs/<env>.json` (what is running), `shared.json`, `trust.json`, `plugins/<name>.json` (each plugin's private store), `compose/<project>.json` (generated compose files), `logs/<env>/<process>.log` and `locks/`. `HOME` must be set.
+The state directory holds `envs/<env>.json` (what is running), `shared.json`, `trust.json`, `plugins/<name>.json` (each plugin's private store), `compose/<project>.json` (generated compose files), `logs/<env>/<process>.log`, `tmux/` (short-lived start files of the tmux runner) and `locks/`. `HOME` must be set.
 
 Compose project names are `<prefix>-shared` for shared services and `<prefix>-<env>` for the rest, where dots and colons in the env name become dashes. The prefix is `coxia` unless the environment variable `COXIA_COMPOSE_PREFIX` says otherwise. It mainly lets tests run side by side without touching real containers.
 
@@ -149,7 +149,7 @@ format "name" {
 }
 ```
 
-Selected with `coxia list --format name`. `envs` is a list of `{ name, groups, running, here, live }`. `live` is true when a process of the env is alive.
+Selected with `coxia list --format name`. `envs` is a list of `{ name, groups, running, here, live }`. `live` is true when a host process of the env is alive, or when the env has state and runs only containers.
 
 ### command
 
@@ -222,7 +222,7 @@ The default runner. It starts the command with `sh` in its own process group, wi
 
 ### tmux
 
-This plugin needs tmux 3.2 or later. Each env gets a tmux session named `coxia-<env>`. Contributions:
+This plugin needs tmux 3.2 or later. Each env gets a tmux session named `coxia-<env>`, with dots and colons in the env name replaced by dashes. Contributions:
 
 - Runner `tmux`: the process runs in its own window.
 - Env setting `tmux = { windows = { ... } }`, a list of windows in layout order. Each window has a `name` and exactly one of:
@@ -233,7 +233,7 @@ This plugin needs tmux 3.2 or later. Each env gets a tmux session named `coxia-<
 
   Processes with the `tmux` runner that no window lists get windows after the listed ones. Process variables named `COXIA_GO`, `COXIA_RUN`, `COXIA_WAIT` or `COXIA_SETUP` are refused.
 - Command `coxia tmux attach [env]`: attaches to the session, or switches the client when you are already inside tmux.
-- Format `tmux-status`: `coxia list --format tmux-status` prints a short line with the envs that are running, for a status bar. It reads only Coxia state and never calls Docker.
+- Format `tmux-status`: `coxia list --format tmux-status` prints a short line for a status bar with the envs whose `live` field is true. It reads only Coxia state and never calls Docker.
 - Hooks: `before_up` creates the non-process windows. `after_down` closes the session.
 
 ```lua

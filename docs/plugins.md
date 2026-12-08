@@ -128,7 +128,7 @@ kinds = {
 }
 ```
 
-`svc` is `{ name, options, project, shared }`: the service's declared options, the compose project name, and whether it is shared. `c` is the env's contribution table, which can be `nil` in `apply`, `late` and `summary` when the env contributes nothing. `ctx` is the context table above.
+`svc` is `{ name, options, project, shared }`: the service's declared options, the compose project name, and whether it is shared. `c` is the env's contribution table. It is `nil` in `exports`, `late` and `summary` when the env contributes nothing, and in that case Coxia does not call `apply`. `ctx` is the context table above.
 
 | Key | Required | Contract |
 | --- | --- | --- |
