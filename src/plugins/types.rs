@@ -105,7 +105,7 @@ pub enum PluginError {
     Lua { plugin: String, source: mlua::Error },
     #[error("plugin `{plugin}`: {source}")]
     Declaration { plugin: String, source: SchemaError },
-    #[error("plugin `{plugin}`: {function}: {source}")]
+    #[error("plugin `{plugin}`: {function}: {}", without_traceback(.source))]
     Call {
         plugin: String,
         function: String,
@@ -116,4 +116,12 @@ pub enum PluginError {
         path: PathBuf,
         source: std::io::Error,
     },
+}
+
+fn without_traceback(source: &mlua::Error) -> String {
+    let text = source.to_string();
+    match text.split_once("\nstack traceback:") {
+        Some((message, _)) => message.trim_end().to_string(),
+        None => text,
+    }
 }
