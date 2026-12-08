@@ -5,6 +5,7 @@ use crate::compose::{ComposeProject, ContainerRef, compose};
 use crate::lua::{Phase, set_phase};
 use crate::state::{EnvState, FileLock, NodeState, NodeStatus, StateStore};
 
+use super::containers::{Holding, prune_holders};
 use super::runner::Runners;
 use super::types::{DownError, DownReport, NodeReport};
 
@@ -171,25 +172,9 @@ impl Downer<'_> {
     }
 
     async fn last_holder(&self, env: &str, service: &str) -> Result<bool, DownError> {
-        let current = self
-            .store
-            .read_shared()?
-            .holders
-            .remove(service)
-            .unwrap_or_default();
-        let mut live = Vec::new();
-        for holder in current.iter().filter(|holder| *holder != env) {
-            if self.runners.env_live(holder).await? {
-                live.push(holder.clone());
-            }
-        }
-        let last = live.is_empty();
-        let mut shared = self.store.read_shared()?;
-        shared.holders.remove(service);
-        if !last {
-            shared.holders.insert(service.to_string(), live);
-        }
-        self.store.write_shared(&shared)?;
+        let holding = Holding::Leave(env);
+        let rest = prune_holders(&self.runners, self.store, service, holding).await?;
+        let last = rest.is_empty();
         let keep = self
             .app
             .config

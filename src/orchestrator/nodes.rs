@@ -20,6 +20,7 @@ use crate::plugins::{KindImpl, PluginError, call};
 use crate::ready::wait_ready;
 use crate::state::{EnvState, NodeState, NodeStatus, StateError, StateStore};
 
+use super::containers::{Holding, prune_holders};
 use super::runner::{Runners, plugin_context};
 use super::types::{Failure, NodeReport, RunnerError};
 use super::vars::{self, Exports};
@@ -317,7 +318,9 @@ impl Run<'_> {
         let handle = container.handle();
         self.record_service(&def.name, records, |node| node.handle = handle.clone())?;
         if container.shared {
-            self.hold(&container.service, records).await?;
+            let runners = Runners::new(self.app, self.store);
+            let holding = Holding::Join(records);
+            prune_holders(&runners, self.store, &container.service, holding).await?;
         }
         if std::io::stderr().is_terminal() {
             eprintln!(
@@ -327,32 +330,6 @@ impl Run<'_> {
         }
         compose(&project, &["up", "-d", &container.service]).await?;
         Ok(container)
-    }
-
-    async fn hold(&self, service: &str, envs: &[String]) -> Result<(), Failure> {
-        let runners = Runners::new(self.app, self.store);
-        let current = self
-            .store
-            .read_shared()?
-            .holders
-            .remove(service)
-            .unwrap_or_default();
-        let mut dead = Vec::new();
-        for holder in current.iter().filter(|holder| !envs.contains(holder)) {
-            if !runners.env_live(holder).await? {
-                dead.push(holder.clone());
-            }
-        }
-        let mut shared = self.store.read_shared()?;
-        let holders = shared.holders.entry(service.to_string()).or_default();
-        holders.retain(|holder| !dead.contains(holder));
-        for env in envs {
-            if !holders.contains(env) {
-                holders.push(env.clone());
-            }
-        }
-        self.store.write_shared(&shared)?;
-        Ok(())
     }
 
     async fn wait_service(
