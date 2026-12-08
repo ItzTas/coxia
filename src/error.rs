@@ -22,6 +22,10 @@ pub enum Error {
     #[error(transparent)]
     Select(#[from] crate::select::SelectError),
     #[error(transparent)]
+    Ready(#[from] crate::ready::ReadyError),
+    #[error(transparent)]
+    EnvFile(#[from] crate::envfile::EnvFileError),
+    #[error(transparent)]
     Graph(Box<crate::graph::GraphError>),
 }
 
@@ -46,6 +50,9 @@ impl Error {
             Error::Trust(_) => 1,
             Error::State(_) => 1,
             Error::Select(_) => 2,
+            Error::Ready(_) => 1,
+            Error::EnvFile(crate::envfile::EnvFileError::Tracked { .. }) => 2,
+            Error::EnvFile(_) => 1,
             Error::Graph(err) => match **err {
                 crate::graph::GraphError::Plugin(crate::plugins::PluginError::Call { .. }) => 1,
                 _ => 2,

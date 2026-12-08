@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 
 use crate::error::Error;
 use commands::allow_cmd::{AllowArgs, allow_cmd, deny_cmd};
+use commands::exclude_cmd::{ExcludeArgs, exclude_cmd};
 use commands::list_cmd::{ListArgs, list_cmd};
 use commands::logpipe_cmd::{LogpipeArgs, logpipe_cmd};
 use commands::plugins_cmd::{PluginsArgs, plugins_cmd};
@@ -28,6 +29,8 @@ enum Command {
     List(ListArgs),
     /// List the loaded plugins and what they provide
     Plugins(PluginsArgs),
+    /// Add Coxia files to the repository exclude file
+    Exclude(ExcludeArgs),
     /// Trust a repository configuration file
     Allow(AllowArgs),
     /// Withdraw trust from a repository configuration file
@@ -54,6 +57,7 @@ fn execute(cli: Cli) -> Result<(), Error> {
             Some(Command::Logpipe(args)) => logpipe_cmd(args).await,
             Some(Command::List(args)) => list_cmd(&cli.app_args, args).await,
             Some(Command::Plugins(args)) => plugins_cmd(&cli.app_args, args).await,
+            Some(Command::Exclude(args)) => exclude_cmd(&cli.app_args, args).await,
             Some(Command::Allow(args)) => allow_cmd(&cli.app_args, args).await,
             Some(Command::Deny(args)) => deny_cmd(&cli.app_args, args).await,
             None => Ok(()),

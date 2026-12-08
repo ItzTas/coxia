@@ -99,7 +99,7 @@ fn render(app: &App, format: &FormatImpl, entries: &[ListEntry]) -> Result<Strin
     Ok(call_sync(&format.render, &format.plugin, "render", envs)?)
 }
 
-fn warn_skipped(app: &App) {
+pub fn warn_skipped(app: &App) {
     for path in &app.skipped {
         eprintln!(
             "coxia: warning: {} is not trusted and was skipped, run `coxia allow {}` to trust it",
