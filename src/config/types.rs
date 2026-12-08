@@ -119,6 +119,12 @@ pub enum ConfigError {
         .file.display()
     )]
     BadEnvName { name: String, file: PathBuf },
+    #[error("env `{env}`: applies pattern `{pattern}` is not a valid glob: {source}")]
+    BadGlob {
+        env: String,
+        pattern: String,
+        source: globset::Error,
+    },
     #[error("service `{service}`: unknown kind `{kind}`")]
     UnknownKind { service: String, kind: String },
     #[error("env `{env}`{}: unknown runner `{runner}`", process_label(.process))]

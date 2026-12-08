@@ -272,3 +272,16 @@ fn list_warns_once_about_untrusted_repo_file() {
     assert!(text.contains("coxia allow"));
     assert_eq!(stdout(&out), "a\nb\n");
 }
+
+#[test]
+fn invalid_applies_glob_is_a_config_error() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(r#"env "a" { applies = { "/x/[abc" }, processes = {} }"#);
+    let out = sandbox.coxia(&["list"]);
+    assert_eq!(out.status.code(), Some(2));
+    let text = stderr(&out);
+    assert!(
+        text.contains("env `a`") && text.contains("/x/[abc"),
+        "{text}"
+    );
+}

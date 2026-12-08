@@ -6,6 +6,7 @@ use crate::cli::AppArgs;
 use crate::config::find_repo_file;
 use crate::error::Error;
 use crate::paths::Paths;
+use crate::state::StateStore;
 use crate::trust::TrustStore;
 
 #[derive(Debug, Args)]
@@ -36,7 +37,9 @@ fn report(path: &std::path::Path, trusted: bool, json: bool) {
 
 pub async fn allow_cmd(_app_args: &AppArgs, args: AllowArgs) -> Result<(), Error> {
     let path = target(&args)?;
-    let mut store = TrustStore::load(&Paths::from_env()?)?;
+    let paths = Paths::from_env()?;
+    let _lock = StateStore::open(&paths)?.lock_trust()?;
+    let mut store = TrustStore::load(&paths)?;
     store.allow(&path)?;
     report(&path, true, args.json);
     Ok(())
@@ -44,7 +47,9 @@ pub async fn allow_cmd(_app_args: &AppArgs, args: AllowArgs) -> Result<(), Error
 
 pub async fn deny_cmd(_app_args: &AppArgs, args: AllowArgs) -> Result<(), Error> {
     let path = target(&args)?;
-    let mut store = TrustStore::load(&Paths::from_env()?)?;
+    let paths = Paths::from_env()?;
+    let _lock = StateStore::open(&paths)?.lock_trust()?;
+    let mut store = TrustStore::load(&paths)?;
     store.deny(&path)?;
     report(&path, false, args.json);
     Ok(())

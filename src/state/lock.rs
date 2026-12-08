@@ -25,7 +25,11 @@ impl FileLock {
             .write(true)
             .open(path)
             .map_err(io)?;
-        flock(&file, FlockOperation::LockExclusive).map_err(|errno| io(errno.into()))?;
+        let busy = flock(&file, FlockOperation::NonBlockingLockExclusive);
+        if busy.is_err() {
+            eprintln!("coxia: waiting for another coxia ({})", path.display());
+            flock(&file, FlockOperation::LockExclusive).map_err(|errno| io(errno.into()))?;
+        }
         Ok(FileLock { _file: file })
     }
 }

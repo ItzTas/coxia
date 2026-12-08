@@ -37,11 +37,12 @@ fn canonical_pattern(pattern: &str, paths: &Paths) -> String {
     }
 }
 
+pub fn build_glob(pattern: &str) -> Result<globset::Glob, globset::Error> {
+    GlobBuilder::new(pattern).literal_separator(true).build()
+}
+
 fn matches(pattern: &str, candidate: &Path) -> bool {
-    GlobBuilder::new(pattern)
-        .literal_separator(true)
-        .build()
-        .is_ok_and(|glob| glob.compile_matcher().is_match(candidate))
+    build_glob(pattern).is_ok_and(|glob| glob.compile_matcher().is_match(candidate))
 }
 
 pub fn applies_here(env: &EnvDef, cwd: &Path, paths: &Paths) -> bool {

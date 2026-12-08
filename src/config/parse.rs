@@ -493,6 +493,8 @@ fn read_extras(
     Ok(extras)
 }
 
+use crate::select::build_glob;
+
 fn build_env(ctx: &Ctx, raw: &RawDecl) -> Result<EnvDef, ConfigError> {
     let file = &raw.origin;
     let name = &raw.name;
@@ -507,12 +509,19 @@ fn build_env(ctx: &Ctx, raw: &RawDecl) -> Result<EnvDef, ConfigError> {
     let applies = sch(file, list_field(&mut fields, "applies", &path))?
         .iter()
         .map(|pattern| {
-            ctx.paths
+            let expanded = ctx
+                .paths
                 .expand_home(pattern)
                 .to_string_lossy()
-                .into_owned()
+                .into_owned();
+            build_glob(&expanded).map_err(|source| ConfigError::BadGlob {
+                env: name.clone(),
+                pattern: pattern.clone(),
+                source,
+            })?;
+            Ok(expanded)
         })
-        .collect();
+        .collect::<Result<Vec<String>, ConfigError>>()?;
     let groups = sch(file, list_field(&mut fields, "groups", &path))?;
     let requires = sch(file, list_field(&mut fields, "requires", &path))?;
     let runner: Option<String> = sch(file, fields.opt("runner"))?;

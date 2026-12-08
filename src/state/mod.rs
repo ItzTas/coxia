@@ -126,8 +126,13 @@ impl StateStore {
         FileLock::acquire(&self.dir.join("locks").join("shared.lock"))
     }
 
+    pub fn lock_trust(&self) -> Result<FileLock, StateError> {
+        FileLock::acquire(&self.dir.join("locks").join("trust.lock"))
+    }
+
     pub fn plugin_store(&self, plugin: &str) -> PluginStore {
         PluginStore {
+            lock: self.dir.join("locks").join(format!("plugin-{plugin}.lock")),
             file: self.dir.join("plugins").join(format!("{plugin}.json")),
         }
     }
@@ -136,6 +141,7 @@ impl StateStore {
 #[derive(Debug, Clone)]
 pub struct PluginStore {
     file: PathBuf,
+    lock: PathBuf,
 }
 
 impl PluginStore {
@@ -146,6 +152,7 @@ impl PluginStore {
     }
 
     pub fn set(&self, key: &str, value: serde_json::Value) -> Result<(), StateError> {
+        let _guard = FileLock::acquire(&self.lock)?;
         let mut values: BTreeMap<String, serde_json::Value> =
             read_json(&self.file)?.unwrap_or_default();
         values.insert(key.to_string(), value);
@@ -272,6 +279,49 @@ mod tests {
         let contender = store.clone();
         let handle = std::thread::spawn(move || {
             let _second = contender.lock_env("a").unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(200))
+                .is_err()
+        );
+        drop(first);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn concurrent_plugin_store_sets_keep_every_key() {
+        let (store, _dir) = store();
+        let handles: Vec<_> = (0..8)
+            .map(|n| {
+                let plugin = store.plugin_store("demo");
+                std::thread::spawn(move || {
+                    for round in 0..10 {
+                        plugin
+                            .set(&format!("k{n}-{round}"), serde_json::json!(n))
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().for_each(|h| h.join().unwrap());
+        let plugin = store.plugin_store("demo");
+        for n in 0..8 {
+            for round in 0..10 {
+                assert!(plugin.get(&format!("k{n}-{round}")).unwrap().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn second_acquire_blocks_until_the_first_lock_is_dropped() {
+        let (store, _dir) = store();
+        let first = store.lock_shared().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let contender = store.clone();
+        let handle = std::thread::spawn(move || {
+            let _second = contender.lock_shared().unwrap();
             tx.send(()).unwrap();
         });
         assert!(
