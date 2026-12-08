@@ -76,3 +76,76 @@ pub(super) async fn prune_holders(
     store.write_shared(&shared)?;
     Ok(holders)
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::state::{NodeState, NodeStatus};
+
+    use super::*;
+
+    fn container(service: &str, shared: bool) -> ContainerRef {
+        ContainerRef {
+            project: format!("coxia-{service}"),
+            service: service.to_string(),
+            shared,
+        }
+    }
+
+    fn node(runner: Option<&str>, handle: serde_json::Value) -> NodeState {
+        NodeState {
+            id: String::new(),
+            status: NodeStatus::Ready,
+            runner: runner.map(str::to_string),
+            handle,
+            url: None,
+            log: None,
+            stop_grace_secs: 0,
+            started_at_ms: 0,
+            start_order: 0,
+        }
+    }
+
+    fn env(process: bool, containers: &[ContainerRef]) -> EnvState {
+        let mut state = EnvState::new("e");
+        if process {
+            let web = node(Some("proc"), json!({ "pid": 1 }));
+            state.nodes.insert("web".to_string(), web);
+        }
+        for container in containers {
+            let service = node(None, container.handle());
+            state
+                .nodes
+                .insert(format!("service:{}", container.service), service);
+        }
+        state
+    }
+
+    #[test]
+    fn an_env_with_processes_counts_only_its_owned_containers() {
+        let (db, cache) = (container("db", false), container("cache", true));
+        let state = env(true, &[db.clone(), cache]);
+        assert_eq!(counted(&state), vec![db]);
+    }
+
+    #[test]
+    fn an_env_with_processes_and_only_shared_containers_counts_none() {
+        let state = env(true, &[container("cache", true)]);
+        assert_eq!(counted(&state), Vec::new());
+    }
+
+    #[test]
+    fn an_env_without_processes_hangs_on_its_owned_containers() {
+        let (db, cache) = (container("db", false), container("cache", true));
+        let state = env(false, &[db.clone(), cache]);
+        assert_eq!(counted(&state), vec![db]);
+    }
+
+    #[test]
+    fn an_env_of_only_shared_containers_counts_them() {
+        let cache = container("cache", true);
+        let state = env(false, std::slice::from_ref(&cache));
+        assert_eq!(counted(&state), vec![cache]);
+    }
+}
