@@ -51,6 +51,21 @@ async fn exec(argv: Vec<String>, opts: ExecOpts) -> mlua::Result<(i32, String, S
     ))
 }
 
+pub fn install_tty(lua: &Lua) -> mlua::Result<mlua::Function> {
+    lua.create_async_function(|lua, argv: Vec<String>| async move {
+        require_running(&lua, "exec_tty")?;
+        let (program, args) = argv
+            .split_first()
+            .ok_or_else(|| mlua::Error::external("coxia.exec_tty: argv is empty"))?;
+        let status = Command::new(program)
+            .args(args)
+            .status()
+            .await
+            .map_err(|e| mlua::Error::external(format!("coxia.exec_tty: {program}: {e}")))?;
+        Ok(status.code().unwrap_or(-1))
+    })
+}
+
 pub fn install(lua: &Lua) -> mlua::Result<mlua::Function> {
     lua.create_async_function(
         |lua, (argv, opts): (Vec<String>, Option<Value>)| async move {
@@ -72,6 +87,17 @@ pub fn install(lua: &Lua) -> mlua::Result<mlua::Function> {
 #[cfg(test)]
 mod tests {
     use crate::lua::test_support::running_runtime;
+
+    #[tokio::test]
+    async fn exec_tty_returns_the_exit_code_with_inherited_streams() {
+        let (lua, _dir) = running_runtime();
+        let code: i32 = lua
+            .load(r#"return coxia.exec_tty({ "sh", "-c", "exit 4" })"#)
+            .eval_async()
+            .await
+            .unwrap();
+        assert_eq!(code, 4);
+    }
 
     #[tokio::test]
     async fn exec_with_large_stdin_does_not_deadlock() {

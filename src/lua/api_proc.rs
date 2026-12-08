@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use mlua::{Lua, LuaSerdeExt, Table, Value};
 
-use super::proc::{ProcHandle, SpawnSpec, alive, spawn, stop};
+use super::proc::{ProcHandle, SpawnSpec, alive, identify, spawn, stop};
 use super::{LuaCtx, require_running};
 
 pub fn install(lua: &Lua) -> mlua::Result<Table> {
@@ -27,6 +27,15 @@ pub fn install(lua: &Lua) -> mlua::Result<Table> {
             require_running(lua, "proc.alive")?;
             let handle: ProcHandle = lua.from_value(handle)?;
             Ok(alive(&handle))
+        })?,
+    )?;
+    proc.set(
+        "identify",
+        lua.create_function(|lua, pid: i32| {
+            require_running(lua, "proc.identify")?;
+            identify(pid)
+                .map(|handle| lua.to_value(&handle))
+                .transpose()
         })?,
     )?;
     proc.set(
@@ -68,5 +77,22 @@ mod tests {
             .unwrap();
         assert!(before);
         assert!(!after);
+    }
+
+    #[tokio::test]
+    async fn identify_describes_a_live_process_and_nothing_else() {
+        let (lua, _dir) = running_runtime();
+        lua.globals().set("pid", std::process::id() as i64).unwrap();
+        let (own, ticks_match, missing): (bool, bool, bool) = lua
+            .load(
+                r#"
+                local h = coxia.proc.identify(pid)
+                return h.pgid == pid, h.start_ticks > 0, coxia.proc.identify(2147483000) == nil
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert!(own && ticks_match && missing);
     }
 }

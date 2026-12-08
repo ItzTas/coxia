@@ -94,6 +94,14 @@ pub async fn spawn(spec: &SpawnSpec, exe: &Path) -> Result<ProcHandle, ProcError
     })
 }
 
+pub fn identify(pid: i32) -> Option<ProcHandle> {
+    let stat = read_stat(pid).filter(|stat| stat.state != 'Z')?;
+    Some(ProcHandle {
+        pgid: pid,
+        start_ticks: stat.start_ticks,
+    })
+}
+
 pub fn alive(handle: &ProcHandle) -> bool {
     if handle.pgid <= 1 {
         return false;

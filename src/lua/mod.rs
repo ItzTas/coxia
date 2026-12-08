@@ -47,6 +47,7 @@ pub fn new_runtime(paths: &Paths) -> mlua::Result<Lua> {
     coxia.set("log", api_log::install(&lua)?)?;
     coxia.set("render", api_render::install(&lua)?)?;
     coxia.set("exec", api_exec::install(&lua)?)?;
+    coxia.set("exec_tty", api_exec::install_tty(&lua)?)?;
     coxia.set("proc", api_proc::install(&lua)?)?;
     coxia.set("http", api_http::install(&lua)?)?;
     coxia.set("wait", api_wait::install(&lua)?)?;
