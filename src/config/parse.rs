@@ -816,7 +816,7 @@ mod tests {
     }
 
     const SERVICES: &str = r#"
-        service "keycloak" { kind = "keycloak", shared = true, port = 8080 }
+        service "keycloak" { kind = "idstub", shared = true, port = 8080 }
         service "postgres" { kind = "pgstub", port = 5432 }
         service "plain" { kind = "plain" }
     "#;
@@ -1034,7 +1034,7 @@ mod tests {
         let service = &config.services["keycloak"];
         assert!(service.shared);
         assert!(!service.keep);
-        assert_eq!(service.kind, "keycloak");
+        assert_eq!(service.kind, "idstub");
         assert_eq!(service.options.get::<i64>("port").unwrap(), 8080);
         assert!(!service.options.contains_key("kind").unwrap());
     }

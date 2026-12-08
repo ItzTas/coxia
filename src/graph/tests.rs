@@ -8,7 +8,7 @@ return coxia.plugin {
   name = "gt",
   api = 1,
   kinds = {
-    keycloak = {
+    idstub = {
       options = { port = "integer" },
       contribution = {
         realm = "string",
@@ -32,7 +32,7 @@ return coxia.plugin {
 "#;
 
 const SERVICES: &str = r#"
-service "keycloak" { kind = "keycloak", port = 8080 }
+service "keycloak" { kind = "idstub", port = 8080 }
 service "postgres" { kind = "pgstub", port = 5432 }
 "#;
 

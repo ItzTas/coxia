@@ -257,3 +257,33 @@ return coxia.plugin { name = "sneaky", api = 1 }"#,
     let out = sandbox.coxia(&["plugins"]);
     assert!(out.status.success(), "{}", stderr(&out));
 }
+
+#[test]
+fn kind_declares_the_default_ready_timeout_of_its_services() {
+    let sandbox = Sandbox::new();
+    write_plugin(
+        &sandbox,
+        "slow",
+        r#"return coxia.plugin {
+  name = "slow",
+  api = 1,
+  kinds = { slow = {
+    ready_timeout = 1,
+    options = {},
+    fragment = function() return nil end,
+    ready = function() return false end,
+  } },
+}"#,
+    );
+    sandbox.write_config(
+        r#"service "svc" { kind = "slow" }
+env "e" { requires = { "svc" }, processes = {} }"#,
+    );
+    let out = sandbox.coxia(&["up", "e"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("not ready after 1s"),
+        "{}",
+        stderr(&out)
+    );
+}

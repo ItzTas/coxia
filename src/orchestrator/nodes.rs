@@ -405,10 +405,13 @@ impl Run<'_> {
         let Some(ready) = kind_function(kind, "ready")? else {
             return Ok(());
         };
-        let timeout = def
-            .options
-            .get::<Option<u64>>("ready_timeout")?
-            .unwrap_or(SERVICE_READY_SECS);
+        let timeout = match def.options.get::<Option<u64>>("ready_timeout")? {
+            Some(timeout) => timeout,
+            None => kind
+                .table
+                .get::<Option<u64>>("ready_timeout")?
+                .unwrap_or(SERVICE_READY_SECS),
+        };
         let started = Instant::now();
         loop {
             let ok: bool = call(&ready, &kind.plugin, "ready", (svc.clone(), ctx.clone())).await?;

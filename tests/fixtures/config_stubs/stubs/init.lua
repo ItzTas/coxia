@@ -4,7 +4,7 @@ return coxia.plugin {
   name = "stubs",
   api = 1,
   kinds = {
-    keycloak = {
+    idstub = {
       options = { port = "integer" },
       contribution = {
         realm = "string",

@@ -11,6 +11,7 @@ use crate::paths::Paths;
 use crate::schema::{Fields, Scalar, Schema, SchemaError};
 
 pub use builtin::BUILTINS;
+use builtin::{MODULES, install_modules};
 pub use types::{
     CommandImpl, FormatImpl, HookImpl, KindImpl, PluginError, PluginInfo, PluginRegistry,
     PluginSource, Provides, RunnerImpl,
@@ -86,6 +87,7 @@ fn kind_schema() -> Schema {
         ("late_after", Scalar::Function, true),
         ("exports", Scalar::Function, true),
         ("summary", Scalar::Function, true),
+        ("ready_timeout", Scalar::Integer, true),
     ])
 }
 
@@ -242,10 +244,13 @@ async fn load_one(
     source: PluginSource,
     code: &str,
     chunk: &str,
+    env: Option<&Table>,
 ) -> Result<Loaded, PluginError> {
-    let value = lua
-        .load(code)
-        .set_name(chunk)
+    let mut chunk_loader = lua.load(code).set_name(chunk);
+    if let Some(env) = env {
+        chunk_loader = chunk_loader.set_environment(env.clone());
+    }
+    let value = chunk_loader
         .eval_async::<Value>()
         .await
         .map_err(|source| PluginError::Lua {
@@ -389,9 +394,14 @@ fn register(loaded: Vec<Loaded>) -> Result<PluginRegistry, PluginError> {
 pub async fn load_plugins(lua: &Lua, paths: &Paths) -> Result<PluginRegistry, PluginError> {
     set_phase(lua, Phase::Loading);
     let mut loaded = Vec::new();
+    let env = install_modules(lua, MODULES).map_err(|source| PluginError::Lua {
+        plugin: "builtin".to_string(),
+        source,
+    })?;
     for (name, code) in BUILTINS {
         let chunk = format!("=builtin:{name}");
-        loaded.push(load_one(lua, name, PluginSource::Builtin, code, &chunk).await?);
+        let source = PluginSource::Builtin;
+        loaded.push(load_one(lua, name, source, code, &chunk, Some(&env)).await?);
     }
     let dir = paths.plugins_dir();
     for name in user_plugin_folders(&dir)? {
@@ -399,7 +409,7 @@ pub async fn load_plugins(lua: &Lua, paths: &Paths) -> Result<PluginRegistry, Pl
         let code = std::fs::read_to_string(&path).map_err(|err| io_error(&path, err))?;
         let chunk = format!("@{}", path.display());
         let source = PluginSource::Folder(dir.join(&name));
-        loaded.push(load_one(lua, &name, source, &code, &chunk).await?);
+        loaded.push(load_one(lua, &name, source, &code, &chunk, None).await?);
     }
     apply_replacements(&mut loaded)?;
     register(loaded)
