@@ -18,7 +18,7 @@ enum Mark {
     Done,
 }
 
-fn kind_function(kind: &KindImpl, name: &str) -> Result<Option<Function>, PluginError> {
+pub(crate) fn kind_function(kind: &KindImpl, name: &str) -> Result<Option<Function>, PluginError> {
     kind.table
         .get::<Option<Function>>(name)
         .map_err(|source| PluginError::Lua {

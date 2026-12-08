@@ -3,15 +3,15 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mlua::{Function, Table, Value};
+use mlua::{Table, Value};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::app::App;
 use crate::config::{EnvDef, ProcessDef, ServiceDef};
 use crate::envfile::write_env_files;
-use crate::graph::{NodeId, used_owner};
-use crate::plugins::{KindImpl, PluginError, call};
+use crate::graph::{NodeId, kind_function, used_owner};
+use crate::plugins::{KindImpl, call};
 use crate::ready::wait_ready;
 use crate::state::{EnvState, NodeState, NodeStatus, StateError, StateStore};
 
@@ -44,15 +44,6 @@ fn project(service: &ServiceDef, env: &str) -> String {
         return "coxia-shared".to_string();
     }
     format!("coxia-{}", env.replace([':', '.'], "-"))
-}
-
-fn kind_function(kind: &KindImpl, name: &str) -> Result<Option<Function>, PluginError> {
-    kind.table
-        .get::<Option<Function>>(name)
-        .map_err(|source| PluginError::Lua {
-            plugin: kind.plugin.clone(),
-            source,
-        })
 }
 
 fn rotate_log(log: &Path) -> std::io::Result<()> {
@@ -313,9 +304,7 @@ impl Run<'_> {
 
     async fn process(&self, env: &str, name: &str) -> Result<NodeReport, Failure> {
         let log = self.log_path(env, name);
-        self.process_in(env, name, &log)
-            .await
-            .map_err(|failure| failure.with_tail(&log))
+        self.process_in(env, name, &log).await
     }
 
     async fn process_in(&self, env: &str, name: &str, log: &Path) -> Result<NodeReport, Failure> {
@@ -348,7 +337,7 @@ impl Run<'_> {
                 if !matches!(failure, Failure::Cancelled) {
                     self.update_node(env, name, |node| node.status = NodeStatus::Failed)?;
                 }
-                return Err(failure);
+                return Err(failure.with_tail(log));
             }
             self.update_node(env, name, |node| node.status = NodeStatus::Ready)?;
         }
@@ -398,6 +387,9 @@ impl Run<'_> {
         runner: &str,
         log: &Path,
     ) -> Result<serde_json::Value, Failure> {
+        if *self.cancel.borrow() {
+            return Err(Failure::Cancelled);
+        }
         let exports = self.exports.borrow().clone();
         let vars = vars::resolve(self.app, &exports, env_def, def).await?;
         write_env_files(def, &vars)?;
@@ -437,7 +429,7 @@ impl Run<'_> {
             }
             Err(err) => {
                 self.update_node(env, name, |node| node.status = NodeStatus::Failed)?;
-                Err(err.into())
+                Err(Failure::from(err).with_tail(log))
             }
         }
     }

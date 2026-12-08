@@ -54,6 +54,8 @@ pub enum RunnerError {
     Unknown(String),
     #[error(transparent)]
     Plugin(#[from] PluginError),
+    #[error(transparent)]
+    State(#[from] StateError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -102,6 +104,8 @@ pub enum UpError {
         reason: String,
         log_tail: Vec<String>,
     },
+    #[error("{node} failed: {source}")]
+    EnvFile { node: String, source: EnvFileError },
     #[error("interrupted; run `coxia down {env}` to stop what started")]
     Interrupted { env: String },
 }
@@ -139,6 +143,7 @@ pub enum StatusError {
 #[derive(Debug)]
 pub(super) enum Failure {
     Cancelled,
+    EnvFile(EnvFileError),
     Node {
         reason: String,
         log_tail: Vec<String>,
@@ -179,10 +184,15 @@ failure_from!(
     PluginError,
     RunnerError,
     VarsError,
-    EnvFileError,
     mlua::Error,
     std::io::Error
 );
+
+impl From<EnvFileError> for Failure {
+    fn from(err: EnvFileError) -> Failure {
+        Failure::EnvFile(err)
+    }
+}
 
 impl From<ReadyError> for Failure {
     fn from(err: ReadyError) -> Failure {

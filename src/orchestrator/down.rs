@@ -61,7 +61,7 @@ impl Downer<'_> {
         let Some(state) = self.store.read_env(env)? else {
             return Ok(());
         };
-        let holders = self.live_holders(&state)?;
+        let holders = self.live_holders(state).await?;
         if !holders.is_empty() && !self.force {
             return Err(DownError::HeldBy {
                 env: env.to_string(),
@@ -80,12 +80,16 @@ impl Downer<'_> {
         Ok(())
     }
 
-    fn live_holders(&self, state: &EnvState) -> Result<Vec<String>, DownError> {
+    async fn live_holders(&self, mut state: EnvState) -> Result<Vec<String>, DownError> {
         let mut holders = Vec::new();
         for holder in &state.held_by {
-            if self.store.read_env(holder)?.is_some() {
+            if self.runners.env_live(holder).await? {
                 holders.push(holder.clone());
             }
+        }
+        if holders.len() != state.held_by.len() {
+            state.held_by = holders.clone();
+            self.store.write_env(&state)?;
         }
         Ok(holders)
     }
@@ -130,10 +134,15 @@ impl Downer<'_> {
             let Some(mut other) = self.store.read_env(held)? else {
                 continue;
             };
-            other.held_by.retain(|name| name != env);
+            let mut remaining = Vec::new();
+            for holder in &other.held_by {
+                if holder != env && self.runners.env_live(holder).await? {
+                    remaining.push(holder.clone());
+                }
+            }
+            other.held_by = remaining;
             self.store.write_env(&other)?;
-            let orphaned = other.held_by.is_empty() && other.started_for.as_deref() == Some(env);
-            if orphaned {
+            if other.held_by.is_empty() && other.started_for.is_some() {
                 Box::pin(self.down_env(held)).await?;
             }
         }

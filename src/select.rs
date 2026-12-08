@@ -5,7 +5,9 @@ use globset::GlobBuilder;
 
 use crate::app::App;
 use crate::config::EnvDef;
+use crate::error::Error;
 use crate::paths::Paths;
+use crate::state::{StateStore, check_name};
 
 const GLOB_CHARS: [char; 4] = ['*', '?', '[', '{'];
 
@@ -74,6 +76,21 @@ fn choose(candidates: Vec<String>) -> Result<String, SelectError> {
         .ok_or_else(|| SelectError::BadChoice {
             input: input.to_string(),
         })
+}
+
+pub fn require_known(app: &App, name: &str) -> Result<(), Error> {
+    check_name(name).map_err(|err| Error::Usage(err.to_string()))?;
+    if app.config.envs.contains_key(name) {
+        return Ok(());
+    }
+    let store = StateStore::open(&app.paths)?;
+    match store.read_env(name)? {
+        Some(_) => Ok(()),
+        None => Err(SelectError::NoSuchEnv {
+            name: name.to_string(),
+        }
+        .into()),
+    }
 }
 
 pub fn resolve_env(

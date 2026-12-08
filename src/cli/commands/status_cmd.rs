@@ -5,6 +5,7 @@ use crate::cli::AppArgs;
 use crate::cli::commands::list_cmd::warn_skipped;
 use crate::error::Error;
 use crate::orchestrator::{StatusNode, status};
+use crate::select::require_known;
 
 #[derive(Debug, Args)]
 pub struct StatusArgs {
@@ -29,6 +30,9 @@ pub async fn status_cmd(_app_args: &AppArgs, args: StatusArgs) -> Result<(), Err
     let cwd = std::env::current_dir()?;
     let app = App::load(cwd, UntrustedMode::Skip).await?;
     warn_skipped(&app);
+    if let Some(env) = &args.env {
+        require_known(&app, env)?;
+    }
     let envs = status(&app, args.env.as_deref()).await?;
     if args.json {
         println!("{}", serde_json::json!({ "version": 1, "envs": envs }));

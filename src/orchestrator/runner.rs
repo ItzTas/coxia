@@ -3,7 +3,7 @@ use mlua::{LuaSerdeExt, Table};
 use crate::app::App;
 use crate::lua::LuaCtx;
 use crate::plugins::{PluginError, RunnerImpl, call};
-use crate::state::StateStore;
+use crate::state::{EnvState, StateStore};
 
 use super::types::RunnerError;
 
@@ -94,6 +94,31 @@ impl<'a> Runners<'a> {
         let alive = self.function(runner, "alive")?;
         let handle = self.handle(runner, handle)?;
         Ok(call(&alive, &runner.plugin, "alive", (handle, ctx)).await?)
+    }
+
+    pub async fn env_alive(&self, state: &EnvState) -> Result<bool, RunnerError> {
+        for node in state.nodes.values() {
+            let Some(runner) = &node.runner else {
+                continue;
+            };
+            if node.handle.is_null() {
+                continue;
+            }
+            match self.alive(runner, &node.handle).await {
+                Ok(true) => return Ok(true),
+                Ok(false) | Err(RunnerError::Unknown(_)) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(false)
+    }
+
+    pub async fn env_live(&self, env: &str) -> Result<bool, RunnerError> {
+        let state = self.store.read_env(env).map_err(RunnerError::State)?;
+        match state {
+            Some(state) => self.env_alive(&state).await,
+            None => Ok(false),
+        }
     }
 
     fn handle(

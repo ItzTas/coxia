@@ -6,7 +6,7 @@ use crate::app::{App, UntrustedMode};
 use crate::cli::AppArgs;
 use crate::error::Error;
 use crate::orchestrator::down;
-use crate::select::resolve_env;
+use crate::select::{require_known, resolve_env};
 
 #[derive(Debug, Args)]
 pub struct DownArgs {
@@ -21,7 +21,10 @@ pub async fn down_cmd(_app_args: &AppArgs, args: DownArgs) -> Result<(), Error> 
     let cwd = std::env::current_dir()?;
     let app = App::load(cwd, UntrustedMode::Refuse).await?;
     let env = match args.env {
-        Some(env) => env,
+        Some(env) => {
+            require_known(&app, &env)?;
+            env
+        }
         None => resolve_env(&app, None, std::io::stdin().is_terminal())?,
     };
     let report = down(&app, &env, args.force).await?;

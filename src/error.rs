@@ -51,6 +51,13 @@ boxed_from!(
     crate::orchestrator::StatusError => Status
 );
 
+fn envfile_exit_code(err: &crate::envfile::EnvFileError) -> i32 {
+    match err {
+        crate::envfile::EnvFileError::Tracked { .. } => 2,
+        _ => 1,
+    }
+}
+
 fn graph_exit_code(err: &crate::graph::GraphError) -> i32 {
     match err {
         crate::graph::GraphError::Plugin(crate::plugins::PluginError::Call { .. }) => 1,
@@ -80,11 +87,11 @@ impl Error {
             Error::State(_) => 1,
             Error::Select(_) => 2,
             Error::Ready(_) => 1,
-            Error::EnvFile(crate::envfile::EnvFileError::Tracked { .. }) => 2,
-            Error::EnvFile(_) => 1,
+            Error::EnvFile(err) => envfile_exit_code(err),
             Error::Graph(err) => graph_exit_code(err),
             Error::Up(err) => match &**err {
                 crate::orchestrator::UpError::Graph(err) => graph_exit_code(err),
+                crate::orchestrator::UpError::EnvFile { source, .. } => envfile_exit_code(source),
                 _ => 1,
             },
             Error::Down(_) | Error::Status(_) => 1,
