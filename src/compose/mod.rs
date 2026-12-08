@@ -1,3 +1,4 @@
+mod group;
 mod ps;
 mod types;
 
@@ -5,11 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Stdio;
 
-use rustix::process::{Pid, Signal, kill_process_group};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
+
+use group::Group;
 
 use crate::config::{SHARED_SLUG, ServiceDef, env_slug};
 use crate::state::{StateError, check_name, read_json, write_json};
@@ -153,7 +155,14 @@ fn prepare<'a>(
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
+}
+
+async fn read_all(mut pipe: impl AsyncRead + Unpin) -> Result<String, ComposeError> {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes)
+        .await
+        .map_err(ComposeError::Pipe)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 async fn run(
@@ -163,8 +172,10 @@ async fn run(
     stdin: Option<&str>,
 ) -> Result<ComposeOutput, ComposeError> {
     prepare(&mut command, project, args).stdin(stdin.map_or_else(Stdio::null, |_| Stdio::piped()));
-    let mut child = command.spawn().map_err(ComposeError::Spawn)?;
-    let pipe = child.stdin.take();
+    let mut group = Group::spawn(&mut command)?;
+    let pipe = group.child.stdin.take();
+    let stdout = group.child.stdout.take().expect("stdout is piped");
+    let stderr = group.child.stderr.take().expect("stderr is piped");
     let input = stdin.unwrap_or_default().as_bytes();
     let feed = async move {
         let Some(mut pipe) = pipe else {
@@ -172,16 +183,17 @@ async fn run(
         };
         match pipe.write_all(input).await {
             Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-            other => other,
+            other => other.map_err(ComposeError::Pipe),
         }
     };
-    let (fed, output) = tokio::join!(feed, child.wait_with_output());
-    fed.map_err(ComposeError::Pipe)?;
-    let output = output.map_err(ComposeError::Spawn)?;
+    let (fed, stdout, stderr) = tokio::join!(feed, read_all(stdout), read_all(stderr));
+    fed?;
+    let (stdout, stderr) = (stdout?, stderr?);
+    let status = group.wait().await?;
     Ok(ComposeOutput {
-        code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        code: status.code().unwrap_or(-1),
+        stdout,
+        stderr,
     })
 }
 
@@ -293,45 +305,27 @@ pub async fn ps_many(
     Ok(states)
 }
 
-struct GroupKill(Option<Pid>);
-
-impl Drop for GroupKill {
-    fn drop(&mut self) {
-        if let Some(pgid) = self.0 {
-            let _ = kill_process_group(pgid, Signal::KILL);
-        }
-    }
-}
-
 pub async fn stream(
     project: &ComposeProject,
     args: &[&str],
     mut line: impl FnMut(String),
 ) -> Result<(), ComposeError> {
     let mut command = Command::new(DOCKER);
-    prepare(&mut command, project, args)
-        .stdin(Stdio::null())
-        .process_group(0);
-    let mut child = command.spawn().map_err(ComposeError::Spawn)?;
-    let mut group = GroupKill(child.id().and_then(|id| Pid::from_raw(id as i32)));
-    let stdout = child.stdout.take().expect("stdout is piped");
-    let mut stderr = child.stderr.take().expect("stderr is piped");
+    prepare(&mut command, project, args).stdin(Stdio::null());
+    let mut group = Group::spawn(&mut command)?;
+    let stdout = group.child.stdout.take().expect("stdout is piped");
+    let stderr = group.child.stderr.take().expect("stderr is piped");
     let read_out = async {
         let mut segments = BufReader::new(stdout).split(b'\n');
-        while let Some(bytes) = segments.next_segment().await? {
+        while let Some(bytes) = segments.next_segment().await.map_err(ComposeError::Pipe)? {
             line(String::from_utf8_lossy(&bytes).into_owned());
         }
-        Ok(())
+        Ok::<(), ComposeError>(())
     };
-    let read_err = async {
-        let mut text = String::new();
-        stderr.read_to_string(&mut text).await.map(|_| text)
-    };
-    let (read, errors) = tokio::join!(read_out, read_err);
-    read.map_err(ComposeError::Pipe)?;
-    let errors = errors.map_err(ComposeError::Pipe)?;
-    let status = child.wait().await.map_err(ComposeError::Spawn)?;
-    group.0 = None;
+    let (read, errors) = tokio::join!(read_out, read_all(stderr));
+    read?;
+    let errors = errors?;
+    let status = group.wait().await?;
     if status.success() {
         return Ok(());
     }
@@ -343,6 +337,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use serde_json::json;
 
@@ -365,21 +360,65 @@ mod tests {
         serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
     }
 
-    fn fake_docker(dir: &Path, code: i32) -> Command {
+    fn docker_script(dir: &Path, body: &str) -> Command {
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let script = bin.join("docker");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\necho '{BANNER}' >&2\necho \"$@\"\necho 'Error response from daemon: port is already allocated' >&2\nexit {code}\n"
-            ),
-        )
-        .unwrap();
+        std::fs::write(&script, format!("#!/bin/sh\n{body}")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut command = Command::new("docker");
-        command.env("PATH", &bin);
+        command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
         command
+    }
+
+    fn fake_docker(dir: &Path, code: i32) -> Command {
+        docker_script(
+            dir,
+            &format!(
+                "echo '{BANNER}' >&2\necho \"$@\"\necho 'Error response from daemon: port is already allocated' >&2\nexit {code}\n"
+            ),
+        )
+    }
+
+    fn process_running(pid: i32) -> bool {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        let state = stat.rsplit(')').next().unwrap_or_default().trim_start();
+        !state.starts_with('Z')
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_compose_call_stops_its_whole_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path(), json!({}));
+        let pid_file = dir.path().join("child.pid");
+        let command = docker_script(
+            dir.path(),
+            &format!(
+                "sleep 300 &\necho $! > '{}.tmp'\nmv '{0}.tmp' '{0}'\nwait\n",
+                pid_file.display()
+            ),
+        );
+        let started = async {
+            while !pid_file.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            _ = checked(command, &project, &["up", "-d", "pg"]) => panic!("the call ended"),
+            () = started => {}
+        }
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while process_running(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!process_running(pid), "pid {pid} still runs");
     }
 
     fn file_arg(project: &ComposeProject) -> String {
