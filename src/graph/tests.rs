@@ -203,3 +203,27 @@ async fn unknown_after_is_rejected() {
         "{err}"
     );
 }
+
+#[tokio::test]
+async fn cycle_between_envs_without_processes_is_reported() {
+    let (_dir, app) = app_for(
+        r#"env "a" { requires = { "b" } }
+        env "b" { requires = { "a" } }"#,
+    )
+    .await;
+    let err = Graph::build(&app, "a").unwrap_err();
+    assert_eq!(err.to_string(), "dependency cycle: env:a -> env:b -> env:a");
+}
+
+#[tokio::test]
+async fn grouping_env_waits_for_required_envs() {
+    let (_dir, app) = app_for(
+        r#"env "base" {}
+        env "group" { requires = { "base" } }"#,
+    )
+    .await;
+    let graph = Graph::build(&app, "group").unwrap();
+    let order = graph.order();
+    let position = |id: &NodeId| order.iter().position(|node| node == id).unwrap();
+    assert!(position(&NodeId::Env("base".into())) < position(&NodeId::Env("group".into())));
+}

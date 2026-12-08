@@ -156,12 +156,13 @@ impl Builder<'_> {
             }
             self.add(process(&env.name, name), deps);
         }
-        let own: Vec<NodeId> = self
+        let mut own: Vec<NodeId> = self
             .edges
             .keys()
             .filter(|node| owned_by(node, &env.name))
             .cloned()
             .collect();
+        own.extend(required_envs);
         self.add(NodeId::Env(env.name.clone()), own);
         Ok(())
     }
