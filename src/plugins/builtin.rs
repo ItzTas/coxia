@@ -5,6 +5,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
         "background",
         include_str!("../../plugins/background/init.lua"),
     ),
+    ("tmux", include_str!("../../plugins/tmux/init.lua")),
     ("postgres", include_str!("../../plugins/postgres/init.lua")),
     ("keycloak", include_str!("../../plugins/keycloak/init.lua")),
 ];

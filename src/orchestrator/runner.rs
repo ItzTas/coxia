@@ -133,6 +133,14 @@ impl<'a> Runners<'a> {
         Ok(containers_alive(&self.app.paths.state_dir, state).await?)
     }
 
+    pub async fn host_live(&self, state: &EnvState) -> Result<bool, RunnerError> {
+        let has_processes = state.nodes.values().any(|node| node.runner.is_some());
+        if !has_processes {
+            return Ok(true);
+        }
+        self.processes_alive(state).await
+    }
+
     async fn processes_alive(&self, state: &EnvState) -> Result<bool, RunnerError> {
         for node in state.nodes.values() {
             let Some(runner) = &node.runner else {

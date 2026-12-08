@@ -92,13 +92,10 @@ async fn parse(code: &str) -> (coxia::config::Config, Paths, tempfile::TempDir) 
         config_dir: root.join("config"),
         state_dir: root.join("state"),
     };
-    let stubs = [
-        (
-            "stubs",
-            include_str!("fixtures/config_stubs/stubs/init.lua"),
-        ),
-        ("tmux", include_str!("fixtures/config_stubs/tmux/init.lua")),
-    ];
+    let stubs = [(
+        "stubs",
+        include_str!("fixtures/config_stubs/stubs/init.lua"),
+    )];
     for (name, stub) in stubs {
         let folder = paths.plugins_dir().join(name);
         std::fs::create_dir_all(&folder).unwrap();

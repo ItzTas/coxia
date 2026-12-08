@@ -1,0 +1,319 @@
+mod common;
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::time::Duration;
+
+use common::{Sandbox, stop_host_processes};
+use tempfile::TempDir;
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+struct Tmux {
+    sandbox: Sandbox,
+    socket_dir: TempDir,
+    envs: Vec<String>,
+}
+
+impl Tmux {
+    fn new(envs: &[&str]) -> Tmux {
+        Tmux {
+            sandbox: Sandbox::new(),
+            socket_dir: TempDir::new().expect("create tmux dir"),
+            envs: envs.iter().map(|env| env.to_string()).collect(),
+        }
+    }
+
+    fn dir(&self) -> String {
+        self.sandbox.dir.path().display().to_string()
+    }
+
+    fn socket_var(&self) -> String {
+        self.socket_dir.path().display().to_string()
+    }
+
+    fn coxia(&self, args: &[&str]) -> Output {
+        let mut command = self.sandbox.coxia_command(self.sandbox.dir.path(), args);
+        command.env("TMUX_TMPDIR", self.socket_dir.path());
+        command.output().expect("run coxia")
+    }
+
+    fn tmux_command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("tmux");
+        command
+            .args(args)
+            .env_remove("TMUX")
+            .env("TMUX_TMPDIR", self.socket_dir.path())
+            .env("HOME", self.sandbox.dir.path())
+            .env("XDG_CONFIG_HOME", self.sandbox.dir.path().join("config"));
+        command
+    }
+
+    fn tmux(&self, args: &[&str]) -> Output {
+        self.tmux_command(args).output().expect("run tmux")
+    }
+
+    fn windows(&self, session: &str) -> Vec<String> {
+        let out = self.tmux(&["list-windows", "-t", session, "-F", "#{window_name}"]);
+        stdout(&out).lines().map(str::to_string).collect()
+    }
+
+    fn has_session(&self, session: &str) -> bool {
+        let target = format!("={session}");
+        self.tmux(&["has-session", "-t", &target]).status.success()
+    }
+
+    fn log_of(&self, env: &str, process: &str) -> PathBuf {
+        let text = std::fs::read_to_string(
+            self.sandbox
+                .dir
+                .path()
+                .join(format!("state/coxia/envs/{env}.json")),
+        )
+        .expect("read env state");
+        let state: serde_json::Value = serde_json::from_str(&text).unwrap();
+        PathBuf::from(state["nodes"][process]["log"].as_str().expect("log path"))
+    }
+}
+
+impl Drop for Tmux {
+    fn drop(&mut self) {
+        let vars = [("TMUX_TMPDIR", self.socket_var())];
+        let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        stop_host_processes(&self.sandbox, &self.envs, &vars);
+        let _ = self.tmux(&["kill-server"]);
+    }
+}
+
+async fn until(what: &str, check: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if check() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn tmux_process(path: &str, echo: &str) -> String {
+    format!(
+        r#"{{ path = "{path}", run = "echo {echo}; sleep 300", runner = "tmux", ready = {{ log = "{echo}", timeout = 10 }} }}"#
+    )
+}
+
+#[tokio::test]
+#[ignore = "needs tmux"]
+async fn tmux_runner_logs_first_line() {
+    let tmux = Tmux::new(&["e"]);
+    tmux.sandbox.write_config(&format!(
+        r#"env "e" {{ processes = {{ p = {{ path = "{}", run = "echo first; sleep 300", runner = "tmux" }} }} }}"#,
+        tmux.dir()
+    ));
+
+    let out = tmux.coxia(&["up", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let log = tmux.log_of("e", "p");
+    until("the log to hold `first`", || {
+        std::fs::read_to_string(&log).is_ok_and(|text| text.contains("first"))
+    })
+    .await;
+    assert_eq!(tmux.windows("coxia-e"), ["p"]);
+    let go_dir = tmux.sandbox.dir.path().join("state/coxia/tmux");
+    let leftovers = std::fs::read_dir(&go_dir).map_or(0, Iterator::count);
+    assert_eq!(leftovers, 0, "the go file is removed by the pane script");
+}
+
+#[tokio::test]
+#[ignore = "needs tmux"]
+async fn layout_windows_are_in_order() {
+    let tmux = Tmux::new(&["e"]);
+    let dir = tmux.dir();
+    tmux.sandbox.write_config(&format!(
+        r#"env "e" {{
+  processes = {{
+    api = {api},
+    web = {web},
+    extra = {extra},
+  }},
+  tmux = {{ windows = {{
+    {{ name = "shell", dir = "api" }},
+    {{ name = "web", proc = "web" }},
+    {{ name = "api", proc = "api" }},
+    {{ name = "logs", logs = {{ "api" }} }},
+  }} }},
+}}"#,
+        api = tmux_process(&dir, "api"),
+        web = tmux_process(&dir, "web"),
+        extra = tmux_process(&dir, "extra"),
+    ));
+
+    let out = tmux.coxia(&["up", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    assert_eq!(
+        tmux.windows("coxia-e"),
+        ["shell", "web", "api", "logs", "extra"]
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs tmux"]
+async fn windows_follow_the_base_index() {
+    let tmux = Tmux::new(&["e"]);
+    let conf = tmux.sandbox.dir.path().join("config/tmux");
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::write(conf.join("tmux.conf"), "set -g base-index 1\n").unwrap();
+    let dir = tmux.dir();
+    tmux.sandbox.write_config(&format!(
+        r#"env "e" {{
+  processes = {{ api = {api}, extra = {extra} }},
+  tmux = {{ windows = {{
+    {{ name = "shell", dir = "api" }},
+    {{ name = "api", proc = "api" }},
+  }} }},
+}}"#,
+        api = tmux_process(&dir, "api"),
+        extra = tmux_process(&dir, "extra"),
+    ));
+
+    let out = tmux.coxia(&["up", "e"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let listed = tmux.tmux(&[
+        "list-windows",
+        "-t",
+        "coxia-e",
+        "-F",
+        "#{window_index}:#{window_name}",
+    ]);
+    assert_eq!(stdout(&listed), "1:shell\n2:api\n3:extra\n");
+}
+
+#[tokio::test]
+#[ignore = "needs tmux"]
+async fn down_closes_the_session() {
+    let tmux = Tmux::new(&["a.b"]);
+    let dir = tmux.dir();
+    tmux.sandbox.write_config(&format!(
+        r#"env "a.b" {{
+  processes = {{ p = {p} }},
+  tmux = {{ windows = {{ {{ name = "shell", dir = "p" }}, {{ name = "p", proc = "p" }} }} }},
+}}"#,
+        p = tmux_process(&dir, "p"),
+    ));
+    assert!(tmux.coxia(&["up", "a.b"]).status.success());
+    assert!(tmux.has_session("coxia-a-b"));
+    let log = tmux.log_of("a.b", "p");
+    assert!(log.exists());
+
+    let out = tmux.coxia(&["down", "a.b"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    assert!(!tmux.has_session("coxia-a-b"));
+}
+
+#[tokio::test]
+#[ignore = "needs tmux"]
+async fn tmux_status_lists_running_envs() {
+    let tmux = Tmux::new(&["a", "b", "c"]);
+    let dir = tmux.dir();
+    let env = |name: &str| {
+        format!(
+            r#"env "{name}" {{ processes = {{ p = {} }} }}"#,
+            tmux_process(&dir, "p")
+        )
+    };
+    tmux.sandbox
+        .write_config(&format!("{}\n{}\n{}", env("a"), env("b"), env("c")));
+    assert!(tmux.coxia(&["up", "a"]).status.success());
+    assert!(tmux.coxia(&["up", "b"]).status.success());
+
+    let out = tmux.coxia(&["list", "--format", "tmux-status"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "● a ● b\n");
+
+    assert!(tmux.coxia(&["down", "a"]).status.success());
+    assert!(tmux.coxia(&["down", "b"]).status.success());
+    let out = tmux.coxia(&["list", "--format", "tmux-status"]);
+    assert_eq!(stdout(&out), "\n");
+}
+
+struct FakeTmux {
+    sandbox: Sandbox,
+    record: PathBuf,
+    path: String,
+}
+
+impl FakeTmux {
+    fn new() -> FakeTmux {
+        let sandbox = Sandbox::new();
+        let bin = sandbox.dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let record = sandbox.dir.path().join("argv.txt");
+        let script = bin.join("tmux");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                record.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        sandbox.write_config(r#"env "a.b" { processes = {} }"#);
+        FakeTmux {
+            sandbox,
+            record,
+            path,
+        }
+    }
+
+    fn attach(&self, inside: Option<&str>, args: &[&str]) -> Output {
+        let mut command = self.sandbox.coxia_command(self.sandbox.dir.path(), args);
+        command
+            .env("PATH", &self.path)
+            .env("TMUX_TMPDIR", self.sandbox.dir.path());
+        if let Some(socket) = inside {
+            command.env("TMUX", socket);
+        }
+        command.output().expect("run coxia")
+    }
+
+    fn last_argv(&self) -> String {
+        let text = std::fs::read_to_string(&self.record).unwrap_or_default();
+        text.lines().last().unwrap_or_default().to_string()
+    }
+}
+
+#[test]
+fn attach_switches_the_client_inside_tmux() {
+    let fake = FakeTmux::new();
+    let out = fake.attach(Some("fake,1,0"), &["tmux", "attach", "a.b"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(fake.last_argv(), "switch-client -t =coxia-a-b");
+}
+
+#[test]
+fn attach_attaches_outside_tmux() {
+    let fake = FakeTmux::new();
+    let out = fake.attach(None, &["tmux", "attach", "a.b"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(fake.last_argv(), "attach -t =coxia-a-b");
+}
+
+#[test]
+fn attach_without_a_name_needs_an_env_here() {
+    let fake = FakeTmux::new();
+    let out = fake.attach(None, &["tmux", "attach"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("tmux"), "{}", stderr(&out));
+}

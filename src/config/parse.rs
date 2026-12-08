@@ -769,16 +769,10 @@ mod tests {
                 config_dir: dir.path().join("config"),
                 state_dir: dir.path().join("state"),
             };
-            let stubs = [
-                (
-                    "stubs",
-                    include_str!("../../tests/fixtures/config_stubs/stubs/init.lua"),
-                ),
-                (
-                    "tmux",
-                    include_str!("../../tests/fixtures/config_stubs/tmux/init.lua"),
-                ),
-            ];
+            let stubs = [(
+                "stubs",
+                include_str!("../../tests/fixtures/config_stubs/stubs/init.lua"),
+            )];
             for (name, code) in stubs {
                 let folder = paths.plugins_dir().join(name);
                 std::fs::create_dir_all(&folder).unwrap();

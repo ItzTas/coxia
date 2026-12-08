@@ -7,6 +7,7 @@ use crate::cli::AppArgs;
 use crate::config::EnvDef;
 use crate::error::Error;
 use crate::lua::{Phase, set_phase};
+use crate::orchestrator::Runners;
 use crate::plugins::{FormatImpl, call_sync};
 use crate::select::applies_here;
 use crate::state::StateStore;
@@ -28,6 +29,8 @@ struct ListEntry {
     groups: Vec<String>,
     running: bool,
     here: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live: Option<bool>,
 }
 
 fn entries(app: &App, args: &ListArgs) -> Result<Vec<ListEntry>, Error> {
@@ -57,6 +60,7 @@ fn entry(store: &StateStore, env: &EnvDef, here: bool) -> Result<ListEntry, Erro
         groups: env.groups.clone(),
         running,
         here,
+        live: None,
     })
 }
 
@@ -99,6 +103,23 @@ fn render(app: &App, format: &FormatImpl, entries: &[ListEntry]) -> Result<Strin
     Ok(call_sync(&format.render, &format.plugin, "render", envs)?)
 }
 
+async fn mark_live(app: &App, entries: &mut [ListEntry]) -> Result<(), Error> {
+    set_phase(&app.lua, Phase::Running);
+    let store = StateStore::open(&app.paths)?;
+    let runners = Runners::new(app, &store);
+    for entry in entries {
+        let Some(state) = store.read_env(&entry.name)? else {
+            entry.live = Some(false);
+            continue;
+        };
+        match runners.host_live(&state).await {
+            Ok(live) => entry.live = Some(live),
+            Err(err) => eprintln!("coxia: warning: env `{}`: {err}", entry.name),
+        }
+    }
+    Ok(())
+}
+
 pub fn warn_skipped(app: &App) {
     for path in &app.skipped {
         eprintln!(
@@ -118,8 +139,9 @@ pub async fn list_cmd(_app_args: &AppArgs, args: ListArgs) -> Result<(), Error> 
         .as_deref()
         .map(|name| find_format(&app, name))
         .transpose()?;
-    let entries = entries(&app, &args)?;
+    let mut entries = entries(&app, &args)?;
     if let Some(format) = format {
+        mark_live(&app, &mut entries).await?;
         println!("{}", render(&app, format, &entries)?);
         return Ok(());
     }

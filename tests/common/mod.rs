@@ -35,6 +35,7 @@ impl Sandbox {
         command
             .args(args)
             .current_dir(cwd)
+            .env_remove("TMUX")
             .env("HOME", self.dir.path())
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
             .env("XDG_STATE_HOME", self.dir.path().join("state"));

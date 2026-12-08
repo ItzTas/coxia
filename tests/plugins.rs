@@ -74,14 +74,14 @@ fn plugin_asking_for_api_2_is_refused() {
 #[test]
 fn two_plugins_with_same_runner_conflict() {
     let sandbox = Sandbox::new();
-    write_plugin(&sandbox, "alpha", &runner_plugin("alpha", "tmux", ""));
-    write_plugin(&sandbox, "beta", &runner_plugin("beta", "tmux", ""));
+    write_plugin(&sandbox, "alpha", &runner_plugin("alpha", "shared", ""));
+    write_plugin(&sandbox, "beta", &runner_plugin("beta", "shared", ""));
     let out = sandbox.coxia(&["plugins"]);
     assert_eq!(out.status.code(), Some(2));
     let message = stderr(&out);
     assert!(message.contains("alpha"));
     assert!(message.contains("beta"));
-    assert!(message.contains("tmux"));
+    assert!(message.contains("shared"));
 }
 
 #[test]
