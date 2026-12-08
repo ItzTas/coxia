@@ -4,7 +4,7 @@ use crate::app::{App, UntrustedMode};
 use crate::cli::AppArgs;
 use crate::cli::commands::list_cmd::warn_skipped;
 use crate::error::Error;
-use crate::lua::{Phase, set_phase};
+use crate::lua::{Phase, PrintTarget, set_phase, set_print_target};
 use crate::orchestrator::plugin_context;
 use crate::plugins::{CommandImpl, call};
 use crate::select::resolve_env;
@@ -62,6 +62,7 @@ pub async fn external_cmd(_app_args: &AppArgs, words: Vec<String>) -> Result<(),
         return Err(unknown(&commands, &words));
     };
     set_phase(&app.lua, Phase::Running);
+    set_print_target(&app.lua, PrintTarget::Stdout);
     let store = StateStore::open(&app.paths)?;
     let env = resolve_env(&app, None, false).ok();
     let ctx = plugin_context(&app, &store, &command.plugin, env.as_deref())?;

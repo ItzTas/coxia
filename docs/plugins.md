@@ -4,7 +4,7 @@ A plugin adds runners, service kinds, commands, list formats, hooks, per-env set
 
 ## Plugins are not sandboxed
 
-A plugin is Lua code that runs with your user's rights. It can start any program, read and write the files `coxia.fs` allows, and call any URL. Install only plugins you have read. The few limits that exist (no `io`, no `dofile`, no native modules, and an `os` reduced to `getenv`, `time`, `date` and `clock`) steer plugin code toward the `coxia` API. They are not a security boundary. Module tables embedded in Coxia are shared between plugins and writable, so one plugin can change what another sees.
+A plugin is Lua code that runs with your user's rights. It can start any program, read and write the files `coxia.fs` allows, and call any URL. Install only plugins you have read. The few limits that exist (no `io`, no `dofile`, no native modules, and an `os` reduced to `getenv`, `time`, `date` and `clock`) steer plugin code toward the `coxia` API. They are not a security boundary. `print` writes to stderr, so it never mixes with `--json` output. Inside a command's `run`, it writes to stdout. Module tables embedded in Coxia are shared between plugins and writable, so one plugin can change what another sees.
 
 ## Loading rule
 

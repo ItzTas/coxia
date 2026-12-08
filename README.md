@@ -67,7 +67,7 @@ Compose project names are `<prefix>-shared` for shared services and `<prefix>-<e
 4. If the current directory is inside a repository with a `.coxia.lua`, that file is evaluated, then its own includes.
 5. Coxia checks everything declared and builds one configuration. Any error here exits with code 2.
 
-A configuration file only declares things. While it loads, `coxia.exec`, `coxia.http` and the other functions that touch the system raise an error. They work later, inside plugin functions, hooks, `vars` functions and commands. The Lua runtime has no `io`, `dofile` or `loadfile`, and `os` is reduced to `getenv`, `time`, `date` and `clock`. `require` finds modules in the config directory.
+A configuration file only declares things. While it loads, `coxia.exec`, `coxia.http` and the other functions that touch the system raise an error. They work later, inside plugin functions, hooks, `vars` functions and commands. The Lua runtime has no `io`, `dofile` or `loadfile`, and `os` is reduced to `getenv`, `time`, `date` and `clock`. `print` writes to stderr, so it never mixes with `--json` output. Inside a command's `run`, it writes to stdout. `require` finds modules in the config directory.
 
 ## Configuration reference
 

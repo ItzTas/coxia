@@ -231,6 +231,29 @@ fn up_json_has_version_nodes_and_summary() {
 }
 
 #[test]
+fn lua_print_goes_to_stderr_and_leaves_up_json_parseable() {
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    sandbox.write_config(&format!(
+        r#"
+        hook "before_up" (function() print("from the hook") end)
+        env "e" {{ processes = {{ p = {{ {} }} }} }}
+        "#,
+        sleeper(
+            &sandbox,
+            r#"vars = function() print("from vars") return {} end"#
+        )
+    ));
+    let out = sandbox.coxia(&["up", "e", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let doc: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|err| panic!("{err}: {}", stdout(&out)));
+    assert_eq!(doc["env"], "e");
+    assert!(stderr(&out).contains("from the hook"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("from vars"), "{}", stderr(&out));
+}
+
+#[test]
 fn up_keeps_the_previous_log_as_dot_one() {
     let sandbox = Sandbox::new();
     let _cleanup = Cleanup(&sandbox);

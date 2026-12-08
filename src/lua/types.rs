@@ -8,6 +8,12 @@ pub enum Phase {
     Running,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrintTarget {
+    Stderr,
+    Stdout,
+}
+
 #[derive(Debug)]
 pub struct LuaCtx {
     pub exe: PathBuf,

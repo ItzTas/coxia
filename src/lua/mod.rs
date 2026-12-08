@@ -20,7 +20,7 @@ use mlua::Lua;
 
 use crate::paths::Paths;
 
-pub use types::{LuaCtx, Phase};
+pub use types::{LuaCtx, Phase, PrintTarget};
 
 pub const API_VERSION: i64 = 1;
 
@@ -36,6 +36,7 @@ pub fn new_runtime(paths: &Paths) -> mlua::Result<Lua> {
         services: RefCell::new(BTreeMap::new()),
     });
     lua.set_app_data(Phase::Loading);
+    lua.set_app_data(PrintTarget::Stderr);
 
     let config = paths.config_dir.display();
     let package: mlua::Table = lua.globals().get("package")?;
@@ -68,6 +69,21 @@ fn restrict_stdlib(lua: &Lua) -> mlua::Result<()> {
     globals.set("io", mlua::Value::Nil)?;
     globals.set("dofile", mlua::Value::Nil)?;
     globals.set("loadfile", mlua::Value::Nil)?;
+    globals.set(
+        "print",
+        lua.create_function(|lua, values: mlua::Variadic<mlua::Value>| {
+            let parts = values
+                .iter()
+                .map(mlua::Value::to_string)
+                .collect::<mlua::Result<Vec<_>>>()?;
+            let line = parts.join("\t");
+            match lua.app_data_ref::<PrintTarget>().as_deref() {
+                Some(PrintTarget::Stdout) => println!("{line}"),
+                _ => eprintln!("{line}"),
+            }
+            Ok(())
+        })?,
+    )?;
     let os: mlua::Table = globals.get("os")?;
     let safe = lua.create_table()?;
     for name in ["getenv", "time", "date", "clock"] {
@@ -82,6 +98,10 @@ fn restrict_stdlib(lua: &Lua) -> mlua::Result<()> {
 
 pub fn set_phase(lua: &Lua, phase: Phase) {
     lua.set_app_data(phase);
+}
+
+pub fn set_print_target(lua: &Lua, target: PrintTarget) {
+    lua.set_app_data(target);
 }
 
 pub fn require_running(lua: &Lua, what: &str) -> mlua::Result<()> {
