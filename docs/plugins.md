@@ -102,7 +102,7 @@ runners = {
 }
 ```
 
-`proc` is `{ env, name, cwd, run, vars, log }`. `run` is the shell command, `vars` is the table of resolved environment variables, and `log` is the path of the log file. Every runner must make the process output reach that file. Coxia does not pass the log file to anything else: the usual way is to pipe the output through `coxia.exe __logpipe <log>`, as `coxia.proc.spawn` does, which prefixes each line with a millisecond timestamp.
+`proc` is `{ env, name, cwd, run, vars, log }`. `run` is the shell command, `vars` is the table of resolved environment variables, and `log` is the path of the log file. Every runner must make the process output reach that file. Coxia does not pass the log file to anything else: the usual way is to pipe the output through `ctx.exe` with the arguments `__logpipe <log>`, as `coxia.proc.spawn` does, which prefixes each line with a millisecond timestamp.
 
 `start` returns a handle, any JSON-compatible value, which Coxia stores in the env's state. `stop` receives the handle and the grace period in seconds. `alive` returns a boolean. All three must be safe to call when the process is already gone. A handle recorded by `coxia.proc.spawn` and `coxia.proc.identify` looks like `{ pgid, start_ticks }`.
 
