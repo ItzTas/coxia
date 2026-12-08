@@ -1,6 +1,15 @@
+mod api_exec;
+mod api_fs;
+mod api_hash;
+mod api_http;
 mod api_json;
 mod api_log;
+mod api_proc;
 mod api_render;
+mod api_wait;
+pub mod proc;
+#[cfg(test)]
+mod test_support;
 mod types;
 
 use std::cell::RefCell;
@@ -32,6 +41,12 @@ pub fn new_runtime(paths: &Paths) -> mlua::Result<Lua> {
     coxia.set("json", api_json::install(&lua)?)?;
     coxia.set("log", api_log::install(&lua)?)?;
     coxia.set("render", api_render::install(&lua)?)?;
+    coxia.set("exec", api_exec::install(&lua)?)?;
+    coxia.set("proc", api_proc::install(&lua)?)?;
+    coxia.set("http", api_http::install(&lua)?)?;
+    coxia.set("wait", api_wait::install(&lua)?)?;
+    coxia.set("fs", api_fs::install(&lua)?)?;
+    coxia.set("hash", api_hash::install(&lua)?)?;
     lua.globals().set("coxia", coxia)?;
     Ok(lua)
 }

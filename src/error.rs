@@ -9,6 +9,8 @@ pub enum Error {
     Paths(#[from] crate::paths::PathsError),
     #[error(transparent)]
     Schema(#[from] crate::schema::SchemaError),
+    #[error(transparent)]
+    Proc(#[from] crate::lua::proc::ProcError),
 }
 
 impl Error {
@@ -18,6 +20,7 @@ impl Error {
             Error::Io(_) => 1,
             Error::Paths(_) => 2,
             Error::Schema(_) => 2,
+            Error::Proc(_) => 1,
         }
     }
 }
