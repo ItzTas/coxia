@@ -276,6 +276,8 @@ Exports: `host`, `port`, `database`, `user`, `password`, `url` (`postgres://...`
 
 Reset: `coxia reset` drops the env's database (`drop database ... with (force)`, which ends open connections), keeps the role, and forgets the seed hashes, so the next `up` creates the database again and runs the seeds again.
 
+Snapshots: `coxia snapshot save` runs `pg_dump --format=custom` on the env's database and keeps the dump in the snapshot, together with the seed hashes. `coxia snapshot restore` creates the role if it is missing, drops and recreates the database (open connections are ended), loads the dump with `pg_restore --no-owner --role=<user>` so the env's role owns every object, and writes the saved seed hashes back. The next `up` then runs only the seeds whose files changed since the save. A failing `pg_dump` or `pg_restore` fails the command with its error output, passwords removed.
+
 Command: `coxia <service> psql [psql args...] [--env ENV]` opens `psql` inside the container as the env's role, connected to its database, with your terminal attached. Extra arguments go to `psql`, so `coxia postgres psql -c 'select 1'` works. A non-zero exit from `psql` makes the command fail with exit code 1.
 
 ### keycloak

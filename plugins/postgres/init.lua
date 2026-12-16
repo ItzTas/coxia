@@ -172,6 +172,34 @@ local function resolve_seed_path(ctx, file)
   return ctx.base_dir .. "/" .. file
 end
 
+local function ensure_role(svc, c, ctx)
+  local user = user_of(c)
+  check_user(user)
+  local password = role_password(svc, c, ctx)
+  local role = {
+    { name = "name", value = user, label = user_label(c) },
+    { name = "pw", value = password, label = "password", secret = true },
+  }
+  if not exists(svc, ctx, role, "select 1 from pg_roles where rolname = :'name';") then
+    admin(svc, ctx, role, "create role :\"name\" login password :'pw';")
+  end
+  admin(svc, ctx, role, "alter role :\"name\" with login password :'pw';")
+  return user
+end
+
+local function dump_file(ctx, c)
+  return ctx.snapshot_dir .. "/" .. c.database .. ".dump"
+end
+
+local function pg_tool(svc, ctx, argv, io, what)
+  io.env = ctx.env
+  local result = coxia.compose.exec(svc.name, argv, io)
+  if result.code ~= 0 then
+    local secrets = { superuser_password(svc, ctx) }
+    failure(what .. " failed", { stderr = scrub(result.stderr, secrets) })
+  end
+end
+
 return coxia.plugin {
   name = "postgres",
   api = 1,
@@ -233,19 +261,43 @@ return coxia.plugin {
           ctx.store:set(seed_key(svc, c, file), "")
         end
       end,
+      snapshot = function(svc, c, ctx)
+        require_contribution(svc, c, ctx)
+        local argv = { "pg_dump", "--format=custom", "-U", SUPERUSER, "-d", conninfo(c.database) }
+        pg_tool(svc, ctx, argv, { stdout_file = dump_file(ctx, c) }, "pg_dump")
+        local seeds = {}
+        for _, file in ipairs(c.seed and c.seed.files or {}) do
+          seeds[file] = ctx.store:get(seed_key(svc, c, file)) or ""
+        end
+        return { seeds = seeds }
+      end,
+      restore = function(svc, c, ctx, saved)
+        require_contribution(svc, c, ctx)
+        local user = ensure_role(svc, c, ctx)
+        local database = {
+          { name = "name", value = user, label = user_label(c) },
+          { name = "db", value = c.database, label = "database" },
+        }
+        admin(svc, ctx, database, "drop database if exists :\"db\" with (force);")
+        admin(svc, ctx, database, "create database :\"db\" owner :\"name\";")
+        local argv = {
+          "pg_restore",
+          "--no-owner",
+          "--role=" .. user,
+          "-U",
+          SUPERUSER,
+          "-d",
+          conninfo(c.database),
+        }
+        pg_tool(svc, ctx, argv, { stdin_file = dump_file(ctx, c) }, "pg_restore")
+        local seeds = saved and saved.seeds or {}
+        for _, file in ipairs(c.seed and c.seed.files or {}) do
+          ctx.store:set(seed_key(svc, c, file), seeds[file] or "")
+        end
+      end,
       apply = function(svc, c, ctx)
         require_contribution(svc, c, ctx)
-        local user = user_of(c)
-        check_user(user)
-        local password = role_password(svc, c, ctx)
-        local role = {
-          { name = "name", value = user, label = user_label(c) },
-          { name = "pw", value = password, label = "password", secret = true },
-        }
-        if not exists(svc, ctx, role, "select 1 from pg_roles where rolname = :'name';") then
-          admin(svc, ctx, role, "create role :\"name\" login password :'pw';")
-        end
-        admin(svc, ctx, role, "alter role :\"name\" with login password :'pw';")
+        local user = ensure_role(svc, c, ctx)
         local database = {
           { name = "name", value = user, label = user_label(c) },
           { name = "db", value = c.database, label = "database" },

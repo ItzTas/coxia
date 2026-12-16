@@ -725,3 +725,122 @@ fn postgres_reset_recreates_the_database_and_reruns_seeds() {
     );
     assert_eq!(rows(), "1");
 }
+
+fn seeded_config(stack: &Stack, seed_sql: &str) -> PathBuf {
+    let path = stack.path();
+    let create = format!(
+        "docker compose -p {} -f {} exec -T pg psql -U appdb -d appdb -c 'create table if not exists t(x int)'",
+        stack.project("a"),
+        stack.compose_file("a")
+    );
+    let seed = stack.config_dir().join("seed.sql");
+    std::fs::create_dir_all(stack.config_dir()).unwrap();
+    std::fs::write(&seed, seed_sql).unwrap();
+    stack.config(&format!(
+        r#"env "a" {{
+  requires = {{ "pg" }},
+  pg = {{ database = "appdb", seed = {{ files = {{ "seed.sql" }}, after = "api" }} }},
+  processes = {{ api = {{
+    path = "{path}",
+    run = "until {create}; do sleep 1; done; echo ready; sleep 300",
+    ready = {{ log = "ready", timeout = 60 }},
+  }} }},
+}}"#
+    ));
+    seed
+}
+
+fn rows(stack: &Stack) -> String {
+    stack.scalar(
+        "a",
+        "appdb",
+        "appdb",
+        "select coalesce(string_agg(x::text, ',' order by x), '') from t",
+    )
+}
+
+#[test]
+#[ignore]
+fn postgres_snapshot_round_trip() {
+    let stack = Stack::new(&["a"]);
+    seeded_config(&stack, "insert into t values (1);");
+    stack.up("a");
+    assert!(
+        stack
+            .psql("a", "appdb", "appdb", "insert into t values (2)")
+            .status
+            .success()
+    );
+
+    let saved = stack.coxia(&["snapshot", "save", "one", "--env", "a"]);
+    assert!(saved.status.success(), "{}", stderr(&saved));
+    assert!(
+        stack
+            .psql("a", "appdb", "appdb", "delete from t")
+            .status
+            .success()
+    );
+    assert_eq!(rows(&stack), "");
+
+    let restored = stack.coxia(&["snapshot", "restore", "one", "--env", "a", "--yes"]);
+    assert!(restored.status.success(), "{}", stderr(&restored));
+    assert_eq!(rows(&stack), "1,2");
+    assert_eq!(
+        stack.scalar(
+            "a",
+            "postgres",
+            "appdb",
+            "select tableowner from pg_tables where tablename = 't'"
+        ),
+        "appdb"
+    );
+}
+
+#[test]
+#[ignore]
+fn postgres_restore_follows_seed_hashes() {
+    let stack = Stack::new(&["a"]);
+    let seed = seeded_config(&stack, "insert into t values (1);");
+    stack.up("a");
+    assert_eq!(rows(&stack), "1");
+
+    let saved = stack.coxia(&["snapshot", "save", "one", "--env", "a"]);
+    assert!(saved.status.success(), "{}", stderr(&saved));
+    std::fs::write(&seed, "insert into t values (2);").unwrap();
+
+    let restored = stack.coxia(&["snapshot", "restore", "one", "--env", "a", "--yes"]);
+    assert!(restored.status.success(), "{}", stderr(&restored));
+    assert_eq!(rows(&stack), "1,2");
+}
+
+#[test]
+#[ignore]
+fn postgres_snapshot_of_binary_data() {
+    let stack = Stack::new(&["a"]);
+    let block = stack.env_block("a", r#"database = "appdb""#, &[("url", "url")]);
+    stack.config(&block);
+    stack.up("a");
+    let mut bytes = [0u8; 256];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .expect("read /dev/urandom");
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let sql = format!("create table b(d bytea); insert into b values (decode('{hex}', 'hex'))");
+    assert!(stack.psql("a", "appdb", "appdb", &sql).status.success());
+
+    let saved = stack.coxia(&["snapshot", "save", "bin", "--env", "a"]);
+    assert!(saved.status.success(), "{}", stderr(&saved));
+    assert!(
+        stack
+            .psql("a", "appdb", "appdb", "drop table b")
+            .status
+            .success()
+    );
+
+    let restored = stack.coxia(&["snapshot", "restore", "bin", "--env", "a", "--yes"]);
+    assert!(restored.status.success(), "{}", stderr(&restored));
+    assert_eq!(
+        stack.scalar("a", "appdb", "appdb", "select encode(d, 'hex') from b"),
+        hex
+    );
+}
