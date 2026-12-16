@@ -1,5 +1,6 @@
 mod commands;
 mod external;
+mod service;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 

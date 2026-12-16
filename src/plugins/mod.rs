@@ -89,6 +89,7 @@ fn kind_schema() -> Schema {
         ("exports", Scalar::Function, true),
         ("summary", Scalar::Function, true),
         ("ready_timeout", Scalar::Integer, true),
+        ("commands", Scalar::Table, true),
     ])
 }
 
@@ -159,6 +160,33 @@ fn kind_schema_field(table: &Table, kind: &str, key: &str) -> Result<Schema, Sch
     })
 }
 
+fn read_kind_commands(
+    plugin: &str,
+    kind: &str,
+    table: &Table,
+) -> Result<BTreeMap<String, CommandImpl>, SchemaError> {
+    let path = format!("kinds.{kind}.commands");
+    let mut commands = BTreeMap::new();
+    for (name, entry) in entries(
+        table.get("commands").map_err(bad)?,
+        &command_schema(),
+        &path,
+    )? {
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return Err(SchemaError::BadSchema(format!(
+                "{path}.{name}: a command name is one word"
+            )));
+        }
+        let command = CommandImpl {
+            plugin: plugin.to_string(),
+            help: entry.get("help").map_err(bad)?,
+            run: entry.get("run").map_err(bad)?,
+        };
+        commands.insert(name, command);
+    }
+    Ok(commands)
+}
+
 fn read_hooks(plugin: &str, hooks: Table) -> Result<Vec<HookImpl>, SchemaError> {
     hooks_schema().check(&Value::Table(hooks.clone()), "hooks")?;
     let mut found = Vec::new();
@@ -189,6 +217,7 @@ fn read_contributions(plugin: &str, fields: &mut Fields) -> Result<Contributions
             plugin: plugin.to_string(),
             options: kind_schema_field(&table, &name, "options")?,
             contribution: kind_schema_field(&table, &name, "contribution")?,
+            commands: read_kind_commands(plugin, &name, &table)?,
             table,
         };
         contributions.kinds.push((name, kind));

@@ -1,6 +1,7 @@
 mod containers;
 mod down;
 mod hooks;
+mod kinds;
 mod nodes;
 mod runner;
 mod status;
@@ -10,6 +11,7 @@ mod vars;
 
 pub use down::down;
 pub use hooks::{HookEvent, run_after_hooks, run_hooks};
+pub use kinds::{KindCall, kind_call, kind_call_with};
 pub use runner::{Runners, plugin_context};
 pub use status::status;
 pub use types::{

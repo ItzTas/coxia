@@ -18,6 +18,14 @@ return coxia.plugin {
       },
       fragment = noop,
       ready = noop,
+      commands = {
+        show = {
+          help = "Show the contribution",
+          run = function(args, svc, c, ctx)
+            print(svc.name .. " " .. c.realm .. " " .. ctx.env .. " " .. table.concat(args, ","))
+          end,
+        },
+      },
     },
     pgstub = {
       options = { port = "integer" },

@@ -150,3 +150,128 @@ fn a_command_named_like_a_builtin_subcommand_is_refused() {
     assert!(message.contains("logs tail"), "{message}");
     assert!(message.contains("greeter"), "{message}");
 }
+
+fn install_stubs(sandbox: &Sandbox) {
+    let folder = sandbox.dir.path().join("config/coxia/plugins/stubs");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("init.lua"),
+        include_str!("fixtures/config_stubs/stubs/init.lua"),
+    )
+    .unwrap();
+}
+
+fn service_config(sandbox: &Sandbox, service: &str, requires: &str) {
+    install_stubs(sandbox);
+    let dir = sandbox.dir.path().display();
+    sandbox.write_config(&format!(
+        r#"
+service "{service}" {{ kind = "idstub", port = 1 }}
+env "a" {{ applies = {{ "{dir}" }}, requires = {{ {requires} }}, {service} = {{ realm = "ra" }} }}
+env "b" {{ applies = {{ "{dir}/none" }}, requires = {{ {requires} }}, {service} = {{ use = "a" }} }}
+"#
+    ));
+}
+
+fn with_service() -> Sandbox {
+    let sandbox = Sandbox::new();
+    service_config(&sandbox, "idp", r#""idp""#);
+    sandbox
+}
+
+#[test]
+fn service_command_runs_with_the_env_contribution() {
+    let sandbox = with_service();
+    let out = sandbox.coxia(&["idp", "show", "x", "y", "--env", "a"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "idp ra a x,y\n");
+}
+
+#[test]
+fn service_command_follows_use() {
+    let sandbox = with_service();
+    let out = sandbox.coxia(&["idp", "show", "--env", "b"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "idp ra b \n");
+}
+
+#[test]
+fn env_flag_equals_form_and_position() {
+    let sandbox = with_service();
+    let out = sandbox.coxia(&["idp", "--env=a", "show", "z"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "idp ra a z\n");
+}
+
+#[test]
+fn service_command_resolves_the_env_from_the_directory() {
+    let sandbox = with_service();
+    let out = sandbox.coxia(&["idp", "show"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "idp ra a \n");
+}
+
+#[test]
+fn env_flag_without_value_is_usage_error() {
+    let sandbox = with_service();
+    let out = sandbox.coxia(&["idp", "show", "--env"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+}
+
+#[test]
+fn env_flag_twice_is_usage_error() {
+    let sandbox = with_service();
+    let out = sandbox.coxia(&["idp", "show", "--env", "a", "--env=b"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+}
+
+#[test]
+fn unknown_service_command_lists_known_ones() {
+    let sandbox = with_service();
+    let out = sandbox.coxia(&["idp", "nope", "--env", "a"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("show"), "{}", stderr(&out));
+}
+
+#[test]
+fn env_must_require_the_service() {
+    let sandbox = Sandbox::new();
+    service_config(&sandbox, "idp", "");
+    let out = sandbox.coxia(&["idp", "show", "--env", "a"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("idp"), "{}", stderr(&out));
+}
+
+#[test]
+fn service_named_like_builtin_is_rejected() {
+    let sandbox = Sandbox::new();
+    service_config(&sandbox, "up", r#""up""#);
+    let out = sandbox.coxia(&["list"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("`up`"), "{}", stderr(&out));
+}
+
+#[test]
+fn service_named_like_a_command_is_rejected() {
+    let sandbox = Sandbox::new();
+    service_config(&sandbox, "idp", r#""idp""#);
+    let config = sandbox.dir.path().join("config/coxia/init.lua");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(r#"command "idp sync" { help = "x", run = function() end }"#);
+    std::fs::write(&config, text).unwrap();
+    let out = sandbox.coxia(&["list"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("idp sync"), "{}", stderr(&out));
+}
+
+#[test]
+fn help_lists_service_commands() {
+    let sandbox = with_service();
+    let out = sandbox.coxia(&["--help"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    let section = text.split("Service commands:").nth(1).expect("section");
+    for expected in ["idp show", "Show the contribution", "stubs"] {
+        assert!(section.contains(expected), "{expected}: {section}");
+    }
+}

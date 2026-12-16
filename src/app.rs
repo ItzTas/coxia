@@ -130,6 +130,7 @@ impl App {
         let (decls, skipped) = (loader.decls, loader.skipped);
         let config = build_config(decls, &registry, &paths)?;
         reject_builtin_commands(&registry, &config)?;
+        reject_clashing_services(&registry, &config)?;
         allow_process_paths(&lua, &config);
         register_services(&lua, &config);
         Ok(App {
@@ -166,6 +167,43 @@ fn reject_builtin_commands(registry: &PluginRegistry, config: &Config) -> Result
             return Err(Error::Usage(format!(
                 "command `{name}` from `{}` starts with the built-in subcommand `{first}`, so it could never run",
                 command.plugin
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn reject_clashing_services(registry: &PluginRegistry, config: &Config) -> Result<(), Error> {
+    let builtin = crate::cli::builtin_command_names();
+    let firsts: Vec<(&str, &str, &str)> = registry
+        .commands
+        .iter()
+        .chain(&config.commands)
+        .filter_map(|(name, command)| {
+            Some((
+                name.split_whitespace().next()?,
+                name.as_str(),
+                command.plugin.as_str(),
+            ))
+        })
+        .collect();
+    for service in config.services.values() {
+        let has_commands = registry
+            .kinds
+            .get(&service.kind)
+            .is_some_and(|kind| !kind.commands.is_empty());
+        if !has_commands {
+            continue;
+        }
+        let name = service.name.as_str();
+        if builtin.iter().any(|reserved| reserved == name) {
+            return Err(Error::Usage(format!(
+                "service `{name}` has commands but shares its name with the built-in subcommand `{name}`, so they could never run"
+            )));
+        }
+        if let Some((_, command, plugin)) = firsts.iter().find(|(first, _, _)| *first == name) {
+            return Err(Error::Usage(format!(
+                "service `{name}` has commands but shares its name with the first word of the command `{command}` from `{plugin}`"
             )));
         }
     }

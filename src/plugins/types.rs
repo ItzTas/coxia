@@ -49,6 +49,7 @@ pub struct KindImpl {
     pub options: Schema,
     pub contribution: Schema,
     pub table: Table,
+    pub commands: BTreeMap<String, CommandImpl>,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +113,8 @@ pub enum PluginError {
         function: String,
         source: mlua::Error,
     },
+    #[error("unknown {what} `{name}`")]
+    Unknown { what: String, name: String },
     #[error("plugins: {path}: {source}")]
     Io {
         path: PathBuf,

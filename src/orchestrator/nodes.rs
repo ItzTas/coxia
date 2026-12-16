@@ -21,7 +21,8 @@ use crate::ready::wait_ready;
 use crate::state::{EnvState, NodeState, NodeStatus, StateError, StateStore, create_private_dir};
 
 use super::containers::{Holding, prune_holders};
-use super::runner::{Runners, plugin_context, runner_for};
+use super::kinds::kind_args;
+use super::runner::{Runners, runner_for};
 use super::types::{Failure, NodeReport, RunnerError};
 use super::vars::{self, Exports};
 
@@ -180,13 +181,7 @@ impl Run<'_> {
         kind: &KindImpl,
         env: &str,
     ) -> Result<(Table, Table), Failure> {
-        let svc = self.app.lua.create_table()?;
-        svc.set("name", def.name.as_str())?;
-        svc.set("options", def.options.clone())?;
-        svc.set("project", project_name(def, env))?;
-        svc.set("shared", def.shared)?;
-        let ctx = plugin_context(self.app, self.store, &kind.plugin, Some(env))?;
-        Ok((svc, ctx))
+        Ok(kind_args(self.app, self.store, def, kind, env)?)
     }
 
     fn contribution(&self, env: &str, service: &str) -> Value {
