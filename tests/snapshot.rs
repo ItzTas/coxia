@@ -119,25 +119,48 @@ fn save_needs_a_running_env() {
     assert!(!snapshot_dir(&sandbox, "s1").exists());
 }
 
-#[test]
-fn a_failed_save_leaves_no_snapshot() {
-    let sandbox = Sandbox::new();
-    let _cleanup = Cleanup(&sandbox);
-    configure(&sandbox, OWNER);
-    up_with_data(&sandbox, "one");
+fn failing_save(sandbox: &Sandbox, args: &[&str]) {
     let out = sandbox
-        .coxia_command(
-            sandbox.dir.path(),
-            &["snapshot", "save", "s1", "--env", "a"],
-        )
+        .coxia_command(sandbox.dir.path(), args)
         .env("STUB_SNAPSHOT_FAIL", "1")
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("snapshot failed"), "{}", stderr(&out));
-    assert!(!snapshot_dir(&sandbox, "s1").exists());
+}
+
+fn snapshot_entries(sandbox: &Sandbox) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(state_dir(sandbox).join("snapshots/a"))
+        .map(|entries| {
+            entries
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_failed_save_keeps_what_was_there() {
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    configure(&sandbox, OWNER);
+    up_with_data(&sandbox, "one");
+    failing_save(&sandbox, &["snapshot", "save", "s1", "--env", "a"]);
+    assert!(snapshot_entries(&sandbox).is_empty());
+
+    save(&sandbox, "s1");
+    up_with_data(&sandbox, "two");
+    failing_save(
+        &sandbox,
+        &["snapshot", "save", "s1", "--env", "a", "--force"],
+    );
+    assert_eq!(snapshot_entries(&sandbox), ["s1"]);
+    let data = snapshot_dir(&sandbox, "s1").join("db/data");
+    assert_eq!(std::fs::read_to_string(data).unwrap(), "one");
     let doc = json(&sandbox.coxia(&["snapshot", "list", "--env", "a", "--json"]));
-    assert_eq!(doc["snapshots"], serde_json::json!([]));
+    assert_eq!(doc["snapshots"][0]["name"], "s1");
 }
 
 #[test]

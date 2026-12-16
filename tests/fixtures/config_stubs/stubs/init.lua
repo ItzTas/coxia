@@ -35,6 +35,7 @@ return coxia.plugin {
       fragment = noop,
       ready = yes,
       reset = function(svc, c, ctx)
+        if os.getenv("STUB_RESET_FAIL") then error("reset failed") end
         ctx.store:set("reset:" .. c.database, (ctx.store:get("reset:" .. c.database) or 0) + 1)
       end,
       apply = function(svc, c, ctx)

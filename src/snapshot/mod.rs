@@ -46,6 +46,13 @@ fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> SnapshotError + '_ {
     }
 }
 
+fn remove_if_present(dir: &Path) -> Result<(), SnapshotError> {
+    match std::fs::remove_dir_all(dir) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(io_error(dir)(err)),
+        _ => Ok(()),
+    }
+}
+
 fn check_names(env: &str, name: &str) -> Result<(), SnapshotError> {
     crate::state::check_name(env)?;
     check_name(name)
@@ -70,6 +77,14 @@ impl SnapshotStore {
         self.dir(env, name).join(MANIFEST_FILE)
     }
 
+    fn staging_dir(&self, env: &str, name: &str) -> PathBuf {
+        self.root.join(env).join(format!(".{name}.partial"))
+    }
+
+    fn replaced_dir(&self, env: &str, name: &str) -> PathBuf {
+        self.root.join(env).join(format!(".{name}.old"))
+    }
+
     pub fn create(&self, env: &str, name: &str, force: bool) -> Result<PathBuf, SnapshotError> {
         check_names(env, name)?;
         let manifest = self.manifest_file(env, name);
@@ -79,15 +94,39 @@ impl SnapshotStore {
                 name: name.to_string(),
             });
         }
-        let dir = self.dir(env, name);
-        match std::fs::remove_dir_all(&dir) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                return Err(io_error(&dir)(err));
+        let staging = self.staging_dir(env, name);
+        remove_if_present(&staging)?;
+        create_private_dir(&staging).map_err(io_error(&staging))?;
+        Ok(staging)
+    }
+
+    pub fn discard(&self, env: &str, name: &str) -> Result<(), SnapshotError> {
+        check_names(env, name)?;
+        remove_if_present(&self.staging_dir(env, name))
+    }
+
+    pub fn publish(&self, manifest: &Manifest) -> Result<(), SnapshotError> {
+        let (env, name) = (manifest.env.as_str(), manifest.name.as_str());
+        check_names(env, name)?;
+        let staging = self.staging_dir(env, name);
+        write_json(&staging.join(MANIFEST_FILE), manifest)?;
+        let (live, replaced) = (self.dir(env, name), self.replaced_dir(env, name));
+        remove_if_present(&replaced)?;
+        let moved_aside = match std::fs::rename(&live, &replaced) {
+            Ok(()) => true,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(err) => return Err(io_error(&live)(err)),
+        };
+        if let Err(err) = std::fs::rename(&staging, &live) {
+            if moved_aside && let Err(back) = std::fs::rename(&replaced, &live) {
+                eprintln!(
+                    "coxia: the previous snapshot is in {}: {back}",
+                    replaced.display()
+                );
             }
-            _ => {}
+            return Err(io_error(&live)(err));
         }
-        create_private_dir(&dir).map_err(io_error(&dir))?;
-        Ok(dir)
+        remove_if_present(&replaced)
     }
 
     pub fn read(&self, env: &str, name: &str) -> Result<Manifest, SnapshotError> {
@@ -96,14 +135,6 @@ impl SnapshotStore {
             env: env.to_string(),
             name: name.to_string(),
         })
-    }
-
-    pub fn write(&self, manifest: &Manifest) -> Result<(), SnapshotError> {
-        check_names(&manifest.env, &manifest.name)?;
-        Ok(write_json(
-            &self.manifest_file(&manifest.env, &manifest.name),
-            manifest,
-        )?)
     }
 
     pub fn list(&self, env: &str) -> Result<Vec<Manifest>, SnapshotError> {
@@ -117,6 +148,13 @@ impl SnapshotStore {
         let mut manifests = Vec::new();
         for entry in entries {
             let entry = entry.map_err(io_error(&dir))?;
+            let listed = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| check_name(name).is_ok());
+            if !listed {
+                continue;
+            }
             let file = entry.path().join(MANIFEST_FILE);
             manifests.extend(read_json::<Manifest>(&file)?);
         }
@@ -239,7 +277,7 @@ async fn save_into(
         let saved = save_service(app, store, dir, &manifest.env, entry).await?;
         manifest.services.insert(entry.service.clone(), saved);
     }
-    SnapshotStore::open(&app.paths).write(manifest)
+    SnapshotStore::open(&app.paths).publish(manifest)
 }
 
 pub async fn save(
@@ -259,7 +297,8 @@ pub async fn save(
     let store = StateStore::open(&app.paths)?;
     let _lock = store.lock_env(env)?;
     ensure_running(&store, env, &targets.entries)?;
-    let dir = SnapshotStore::open(&app.paths).create(env, name, force)?;
+    let snapshots = SnapshotStore::open(&app.paths);
+    let staging = snapshots.create(env, name, force)?;
     let mut manifest = Manifest {
         version: MANIFEST_VERSION,
         env: env.to_string(),
@@ -267,10 +306,10 @@ pub async fn save(
         created_at_ms: jiff::Timestamp::now().as_millisecond() as u64,
         services: BTreeMap::new(),
     };
-    let saved = save_into(app, &store, &dir, &mut manifest, &targets.entries).await;
+    let saved = save_into(app, &store, &staging, &mut manifest, &targets.entries).await;
     if let Err(err) = saved {
-        if let Err(cleanup) = std::fs::remove_dir_all(&dir) {
-            eprintln!("coxia: cannot remove {}: {cleanup}", dir.display());
+        if let Err(cleanup) = snapshots.discard(env, name) {
+            eprintln!("coxia: {cleanup}");
         }
         return Err(err);
     }
@@ -380,20 +419,40 @@ mod tests {
     #[test]
     fn create_refuses_an_existing_name_without_force() {
         let (store, _dir) = store();
-        let dir = store.create("shop", "s1", false).unwrap();
-        assert_eq!(dir, store.dir("shop", "s1"));
-        std::fs::write(dir.join("old"), "x").unwrap();
-        store.write(&manifest("s1", 1)).unwrap();
-
+        store.create("shop", "s1", false).unwrap();
+        store.publish(&manifest("s1", 1)).unwrap();
         let err = store.create("shop", "s1", false).unwrap_err();
         assert!(matches!(err, SnapshotError::Exists { .. }), "{err}");
-        assert!(dir.join("old").exists());
+        assert_eq!(store.read("shop", "s1").unwrap(), manifest("s1", 1));
+    }
 
-        let dir = store.create("shop", "s1", true).unwrap();
-        assert!(dir.is_dir());
-        assert!(!dir.join("old").exists());
-        let err = store.read("shop", "s1").unwrap_err();
-        assert!(matches!(err, SnapshotError::Missing { .. }), "{err}");
+    #[test]
+    fn a_forced_save_keeps_the_old_snapshot_until_it_is_published() {
+        let (store, _dir) = store();
+        let staging = store.create("shop", "s1", false).unwrap();
+        std::fs::write(staging.join("old"), "x").unwrap();
+        store.publish(&manifest("s1", 1)).unwrap();
+        let live = store.dir("shop", "s1");
+        assert!(live.join("old").exists());
+
+        let staging = store.create("shop", "s1", true).unwrap();
+        assert_ne!(staging, live);
+        assert!(live.join("old").exists());
+        store.discard("shop", "s1").unwrap();
+        assert!(!staging.exists());
+        assert_eq!(store.read("shop", "s1").unwrap(), manifest("s1", 1));
+
+        let staging = store.create("shop", "s1", true).unwrap();
+        std::fs::write(staging.join("new"), "y").unwrap();
+        store.publish(&manifest("s1", 2)).unwrap();
+        assert!(live.join("new").exists());
+        assert!(!live.join("old").exists());
+        assert_eq!(store.read("shop", "s1").unwrap(), manifest("s1", 2));
+        let entries: Vec<String> = std::fs::read_dir(live.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(entries, ["s1"]);
     }
 
     #[test]
@@ -402,7 +461,7 @@ mod tests {
         assert!(store.list("shop").unwrap().is_empty());
         for (name, created) in [("b", 1), ("c", 3), ("a", 2)] {
             store.create("shop", name, false).unwrap();
-            store.write(&manifest(name, created)).unwrap();
+            store.publish(&manifest(name, created)).unwrap();
         }
         store.create("shop", "partial", false).unwrap();
         let names: Vec<String> = store

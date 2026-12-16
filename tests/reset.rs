@@ -220,6 +220,42 @@ fn reset_refuses_while_a_user_of_the_data_runs() {
 }
 
 #[test]
+fn reset_reports_hook_failures_of_the_envs_it_stops() {
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    let hook = r#"hook "after_down" (function(env, ctx) if env.name == "b" then error("b hook broke") end end)"#;
+    configure(
+        &sandbox,
+        &format!("{}\n{}\n{hook}", owner(&sandbox), user(&sandbox, r#""db""#)),
+    );
+    up(&sandbox, "a");
+    up(&sandbox, "b");
+
+    let out = sandbox.coxia(&["reset", "a", "--yes", "--force"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("b hook broke"), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("stopped: b (not restarted)"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(store(&sandbox)["reset:shop"], 1);
+    assert_up(&sandbox, "a");
+
+    up(&sandbox, "b");
+    let out = sandbox
+        .coxia_command(sandbox.dir.path(), &["reset", "a", "--yes", "--force"])
+        .env("STUB_RESET_FAIL", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let errors = stderr(&out);
+    assert!(errors.contains("reset failed"), "{errors}");
+    assert!(errors.contains("b hook broke"), "{errors}");
+    assert!(errors.contains("stopped: b (not restarted)"), "{errors}");
+}
+
+#[test]
 fn reset_refuses_while_an_env_requiring_it_runs() {
     let sandbox = Sandbox::new();
     let _cleanup = Cleanup(&sandbox);

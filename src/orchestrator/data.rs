@@ -196,7 +196,13 @@ pub async fn stop_for_data(
     }
     let mut report = StopReport::default();
     for dependant in dependants {
-        let down = down(app, &dependant, true).await?;
+        let down = match down(app, &dependant, true).await {
+            Ok(down) => down,
+            Err(err) => {
+                report.warn();
+                return Err(err);
+            }
+        };
         report.hook_failures.extend(down.hook_failures);
         report.stopped.push(dependant);
     }

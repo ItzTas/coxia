@@ -42,6 +42,20 @@ pub struct StopReport {
     pub hook_failures: Vec<String>,
 }
 
+impl StopReport {
+    pub fn warn(&self) {
+        for failure in &self.hook_failures {
+            eprintln!("coxia: {failure}");
+        }
+        if !self.stopped.is_empty() {
+            eprintln!(
+                "coxia: stopped: {} (not restarted)",
+                self.stopped.join(", ")
+            );
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct KeptNode {
     #[serde(skip)]

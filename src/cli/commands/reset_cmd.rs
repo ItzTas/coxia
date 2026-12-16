@@ -82,8 +82,13 @@ pub async fn replace_data(
         return Ok(None);
     }
     let stopped = stop_for_data(app, env, &services, force).await?;
-    let report = up(app, env, &UpOptions { data: step }).await?;
-    Ok(Some((stopped, report)))
+    match up(app, env, &UpOptions { data: step }).await {
+        Ok(report) => Ok(Some((stopped, report))),
+        Err(err) => {
+            stopped.warn();
+            Err(err.into())
+        }
+    }
 }
 
 pub fn data_hook_result(stopped: &StopReport, report: &UpReport) -> Result<(), Error> {

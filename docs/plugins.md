@@ -64,7 +64,7 @@ Coxia passes a `ctx` table to the functions it calls on a plugin:
 | `env` | The env name, when one applies. |
 | `base_dir` | The directory of the file that declares the env. Relative seed or template paths resolve against it. |
 | `settings` | The env's settings table for this plugin, when the env sets one. |
-| `snapshot_dir` | Only in a kind's `snapshot` and `restore`: the absolute path of the folder that holds this service's part of the snapshot. `coxia.fs` and the `stdout_file`/`stdin_file` options of `coxia.compose.exec` accept paths inside it. |
+| `snapshot_dir` | Only in a kind's `snapshot` and `restore`: the absolute path of the folder that holds this service's part of the snapshot. `coxia.fs` and the `stdout_file`/`stdin_file` options of `coxia.compose.exec` accept paths inside it. During `snapshot` it is a temporary folder that Coxia renames once every service is saved, so do not put absolute paths to it in the table `snapshot` returns. |
 
 `env`, `base_dir` and `settings` are absent when the call is not about a known env. `stop` and `alive` on a runner never get them.
 
