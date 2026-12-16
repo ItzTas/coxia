@@ -10,10 +10,16 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("keycloak", include_str!("../../plugins/keycloak/init.lua")),
 ];
 
-pub const MODULES: &[(&str, &str)] = &[(
-    "keycloak.admin",
-    include_str!("../../plugins/keycloak/admin.lua"),
-)];
+pub const MODULES: &[(&str, &str)] = &[
+    (
+        "keycloak.admin",
+        include_str!("../../plugins/keycloak/admin.lua"),
+    ),
+    (
+        "keycloak.token",
+        include_str!("../../plugins/keycloak/token.lua"),
+    ),
+];
 
 pub fn install_modules(
     lua: &Lua,

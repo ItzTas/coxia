@@ -269,6 +269,8 @@ Contribution keys (exactly one of `database` or `use`):
 
 Exports: `host`, `port`, `database`, `user`, `password`, `url` (`postgres://...`, percent-encoded), `jdbc_url`.
 
+Command: `coxia <service> psql [psql args...] [--env ENV]` opens `psql` inside the container as the env's role, connected to its database, with your terminal attached. Extra arguments go to `psql`, so `coxia postgres psql -c 'select 1'` works. A non-zero exit from `psql` makes the command fail with exit code 1.
+
 ### keycloak
 
 This service kind runs Keycloak in `start-dev` mode and keeps one realm matching your declaration. Running `up` again applies the declaration to an existing realm without removing what you did not declare.
@@ -289,6 +291,8 @@ Contribution keys (exactly one of `realm` or `use`):
 | `customize` | `function(kc)` called last. `kc.get(path)`, `kc.post(path, body)`, `kc.put(path, body)` and `kc.delete(path)` call the admin API and return `{ status, json, body }`. Paths are relative to `/admin/realms/<realm>` and are not confined to it. |
 
 Exports: `url`, `realm`, `issuer_uri`, `admin_url`. The `up` summary lists the declared users with their passwords.
+
+Command: `coxia <service> token <user> [--client ID] [--json] [--env ENV]` prints an access token for a declared user, so `curl -H "Authorization: Bearer $(coxia keycloak token admin)" ...` works. It uses the password grant with the password from `users`. The client is `--client ID`, or the only client with `direct_access = true`; with none or several it fails and says to set `direct_access = true` on one client or pass `--client`. For a confidential client (`public = false`) the secret is read through the admin API. `--json` prints `{ "version": 1, "token": { ... } }` with the whole token response. Keycloak errors are shown with their `error_description`.
 
 ## Plugins and the Lua API
 

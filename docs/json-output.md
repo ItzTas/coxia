@@ -134,3 +134,11 @@ Each log line becomes one JSON line:
 ```
 
 `path` is the resolved file. `trusted` is true for `allow` and false for `deny`.
+
+## coxia <keycloak service> token
+
+```json
+{ "version": 1, "token": { "access_token": "eyJ...", "expires_in": 300, "token_type": "Bearer" } }
+```
+
+`token` is the token endpoint's whole response, so its fields depend on the realm and the client.

@@ -275,3 +275,78 @@ fn help_lists_service_commands() {
         assert!(section.contains(expected), "{expected}: {section}");
     }
 }
+
+fn keycloak_env(sandbox: &Sandbox, clients: &str) {
+    let dir = sandbox.dir.path().display();
+    sandbox.write_config(&format!(
+        r#"
+service "kc" {{ kind = "keycloak" }}
+env "a" {{
+  applies = {{ "{dir}" }},
+  requires = {{ "kc" }},
+  kc = {{
+    realm = "t",
+    clients = {{ {clients} }},
+    users = {{ {{ name = "admin", password = "dev-pass-1" }}, {{ name = "bob", password = "dev-pass-2" }} }},
+  }},
+}}
+"#
+    ));
+}
+
+#[test]
+fn token_unknown_user_lists_declared_users() {
+    let sandbox = Sandbox::new();
+    keycloak_env(&sandbox, r#"{ id = "c", direct_access = true }"#);
+    let out = sandbox.coxia(&["kc", "token", "ghost"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let message = stderr(&out);
+    assert!(message.contains("ghost"), "{message}");
+    assert!(message.contains("admin"), "{message}");
+    assert!(message.contains("bob"), "{message}");
+}
+
+#[test]
+fn token_without_direct_access_client_says_how_to_fix() {
+    let sandbox = Sandbox::new();
+    keycloak_env(&sandbox, r#"{ id = "c" }"#);
+    let out = sandbox.coxia(&["kc", "token", "admin"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("direct_access = true"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn token_with_two_direct_access_clients_needs_client_flag() {
+    let sandbox = Sandbox::new();
+    keycloak_env(
+        &sandbox,
+        r#"{ id = "c", direct_access = true }, { id = "d", direct_access = true }"#,
+    );
+    let out = sandbox.coxia(&["kc", "token", "admin"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("--client"), "{}", stderr(&out));
+}
+
+#[test]
+fn token_client_flag_must_name_a_declared_client() {
+    let sandbox = Sandbox::new();
+    keycloak_env(&sandbox, r#"{ id = "c", direct_access = true }"#);
+    let out = sandbox.coxia(&["kc", "token", "admin", "--client", "zzz"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("zzz"), "{}", stderr(&out));
+}
+
+#[test]
+fn token_rejects_unknown_flags_and_missing_user() {
+    let sandbox = Sandbox::new();
+    keycloak_env(&sandbox, r#"{ id = "c", direct_access = true }"#);
+    let flag = sandbox.coxia(&["kc", "token", "admin", "--bogus"]);
+    assert_eq!(flag.status.code(), Some(1), "{}", stderr(&flag));
+    assert!(stderr(&flag).contains("--json"), "{}", stderr(&flag));
+    let user = sandbox.coxia(&["kc", "token"]);
+    assert_eq!(user.status.code(), Some(1), "{}", stderr(&user));
+}

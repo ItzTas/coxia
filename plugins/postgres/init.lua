@@ -193,6 +193,22 @@ return coxia.plugin {
       owns = function(c)
         return c.database
       end,
+      commands = {
+        psql = {
+          help = "Open psql in the container as the env's role",
+          run = function(args, svc, c, ctx)
+            require_contribution(svc, c, ctx)
+            local argv = { "psql", "-U", user_of(c), "-d", conninfo(c.database) }
+            for _, arg in ipairs(args) do
+              argv[#argv + 1] = arg
+            end
+            local code = coxia.compose.exec_tty(svc.name, argv, { env = ctx.env })
+            if code ~= 0 then
+              error("postgres: psql exited with " .. code, 0)
+            end
+          end,
+        },
+      },
       fragment = function(svc, ctx)
         return {
           image = svc.options.image or IMAGE,

@@ -1,4 +1,5 @@
 local admin = require("keycloak.admin")
+local token = require("keycloak.token")
 
 local IMAGE = "quay.io/keycloak/keycloak:26.8.2"
 local DEFAULT_PORT = 8080
@@ -99,6 +100,24 @@ local function connect(svc, ctx)
   error("keycloak: cannot get an admin token: " .. failure.message, 0)
 end
 
+local function client_secret(svc, ctx, realm, client_id)
+  local kc = connect(svc, ctx).realm(realm)
+  local found = kc.get("/clients?clientId=" .. client_id:gsub("[^%w%-._~]", function(char)
+    return string.format("%%%02X", char:byte())
+  end))
+  local uuid
+  for _, client in ipairs(found.json or {}) do
+    if client.clientId == client_id then
+      uuid = client.id
+    end
+  end
+  local secret = uuid and kc.get("/clients/" .. uuid .. "/client-secret")
+  if not secret or secret.status ~= 200 or type(secret.json) ~= "table" or not secret.json.value then
+    error("keycloak: cannot read the secret of client `" .. client_id .. "`; has `coxia up` run?", 0)
+  end
+  return secret.json.value
+end
+
 local GROUP_DEPTH = 8
 
 local function group_schema(depth)
@@ -164,6 +183,17 @@ return coxia.plugin {
       owns = function(c)
         return c.realm
       end,
+      commands = {
+        token = {
+          help = "Print an access token for a declared user",
+          run = function(args, svc, c, ctx)
+            require_realm(svc, c, ctx)
+            token.run(args, c, url_of(svc), function(client_id)
+              return client_secret(svc, ctx, c.realm, client_id)
+            end)
+          end,
+        },
+      },
       fragment = function(svc, ctx)
         return {
           image = svc.options.image or IMAGE,

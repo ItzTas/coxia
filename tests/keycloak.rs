@@ -727,3 +727,42 @@ fn nested_group_children_are_validated_before_anything_starts() {
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     assert!(stderr(&out).contains("rolse"), "{}", stderr(&out));
 }
+
+const TOKEN_REALM: &str = r#"
+  realm = "t",
+  clients = { { id = "c", direct_access = true } },
+  users = { { name = "admin", password = "dev-pass-1" } },
+"#;
+
+#[test]
+#[ignore]
+fn token_is_issued_for_the_realm() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block("a", TOKEN_REALM));
+    stack.up_ok("a");
+
+    let out = stack.coxia(&["kc", "token", "admin", "--env", "a"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let printed = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(printed.trim_end().lines().count(), 1, "one line");
+    let claims = payload_of(printed.trim_end());
+    assert_eq!(
+        claims["iss"].as_str().unwrap(),
+        stack.exported("a", "issuer")
+    );
+}
+
+#[test]
+#[ignore]
+fn token_json_wraps_the_response() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block("a", TOKEN_REALM));
+    stack.up_ok("a");
+
+    let out = stack.coxia(&["kc", "token", "admin", "--json", "--env", "a"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["version"], 1);
+    assert!(doc["token"]["access_token"].is_string(), "{doc}");
+    assert!(doc["token"]["expires_in"].is_number(), "{doc}");
+}
