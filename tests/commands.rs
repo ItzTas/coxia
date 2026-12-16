@@ -350,3 +350,19 @@ fn token_rejects_unknown_flags_and_missing_user() {
     let user = sandbox.coxia(&["kc", "token"]);
     assert_eq!(user.status.code(), Some(1), "{}", stderr(&user));
 }
+
+#[test]
+fn a_service_without_a_command_or_with_help_lists_its_commands() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(r#"service "db" { kind = "postgres" }"#);
+    for args in [&["db"][..], &["db", "--help"], &["db", "-h"]] {
+        let out = sandbox.coxia(args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        let text = stdout(&out);
+        assert!(text.contains("psql"), "{args:?}: {text}");
+        assert!(
+            text.contains("Open psql in the container"),
+            "{args:?}: {text}"
+        );
+    }
+}

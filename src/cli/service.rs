@@ -46,9 +46,17 @@ pub async fn service_cmd(app: &App, service: &str, words: Vec<String>) -> Result
     let (env, words) = split_env(words)?;
     let mut words = words.into_iter();
     let kind = &app.registry.kinds[&app.config.services[service].kind];
-    let command = words
-        .next()
-        .and_then(|word| kind.commands.get(&word).map(|command| (word, command)));
+    let first = words.next();
+    if first
+        .as_deref()
+        .is_none_or(|word| matches!(word, "-h" | "--help"))
+    {
+        for (name, command) in &kind.commands {
+            println!("{name}  {}", command.help);
+        }
+        return Ok(());
+    }
+    let command = first.and_then(|word| kind.commands.get(&word).map(|command| (word, command)));
     let Some((name, command)) = command else {
         let known: Vec<&str> = kind.commands.keys().map(String::as_str).collect();
         return Err(Error::Usage(format!(
