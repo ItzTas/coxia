@@ -270,11 +270,15 @@ Contribution keys (exactly one of `database` or `use`):
 
 Exports: `host`, `port`, `database`, `user`, `password`, `url` (`postgres://...`, percent-encoded), `jdbc_url`.
 
+Reset: `coxia reset` drops the env's database (`drop database ... with (force)`, which ends open connections), keeps the role, and forgets the seed hashes, so the next `up` creates the database again and runs the seeds again.
+
 Command: `coxia <service> psql [psql args...] [--env ENV]` opens `psql` inside the container as the env's role, connected to its database, with your terminal attached. Extra arguments go to `psql`, so `coxia postgres psql -c 'select 1'` works. A non-zero exit from `psql` makes the command fail with exit code 1.
 
 ### keycloak
 
 This service kind runs Keycloak in `start-dev` mode and keeps one realm matching your declaration. Running `up` again applies the declaration to an existing realm without removing what you did not declare.
+
+Reset: `coxia reset` deletes the env's realm and `apply` creates it again from the declaration. Users, clients and groups you added by hand are gone and every user id changes; the summary says so once (`note: user ids changed (realm recreated)`).
 
 Service options: `port` (default 8080) and `management_port` (default 9000), both published on 127.0.0.1 only, `image` (default `quay.io/keycloak/keycloak:26.8.2`), `ready_timeout` (default 300 seconds). The admin password is generated once and kept in the plugin's state file, `plugins/keycloak.json`. If a data volume was created with a different password, `up` fails with the steps to reset it.
 

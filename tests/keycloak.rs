@@ -159,6 +159,26 @@ impl Stack {
         assert!(status.is_success(), "PUT {path}: {status}");
     }
 
+    fn admin_post(&self, env: &str, path: &str, body: &Value) {
+        let token = self.admin_token(env);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let status = rt.block_on(async {
+            client()
+                .post(format!("{}/admin/realms{path}", self.url()))
+                .bearer_auth(token)
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .expect("admin request")
+                .status()
+        });
+        assert!(status.is_success(), "POST {path}: {status}");
+    }
+
     fn admin_token(&self, env: &str) -> String {
         let store = self.state_dir().join("plugins/keycloak.json");
         let text = std::fs::read_to_string(store).expect("read the plugin store");
@@ -765,4 +785,40 @@ fn token_json_wraps_the_response() {
     assert_eq!(doc["version"], 1);
     assert!(doc["token"]["access_token"].is_string(), "{doc}");
     assert!(doc["token"]["expires_in"].is_number(), "{doc}");
+}
+
+#[test]
+#[ignore]
+fn keycloak_reset_recreates_the_realm() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", clients = { { id = "c", direct_access = true } },
+  users = { { name = "usr", password = "dev-pass-1" } },"#,
+    ));
+    stack.up_ok("a");
+    stack.admin_post(
+        "a",
+        "/t/users",
+        &serde_json::json!({ "username": "stray", "enabled": true }),
+    );
+    assert!(
+        !stack
+            .admin_get("a", "/t/users?username=stray&exact=true")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let out = stack.coxia(&["reset", "a", "--yes"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stack
+            .admin_get("a", "/t/users?username=stray&exact=true")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let grant = stack.password_grant("t", "c", "usr", USER_PASSWORD, "openid");
+    assert!(grant["access_token"].is_string(), "{grant}");
 }

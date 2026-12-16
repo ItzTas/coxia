@@ -645,3 +645,83 @@ fn special_names_work_and_are_encoded() {
     assert!(stack.logs_in("a", "u\"'x", "a=b'\"", &password));
     assert!(stack.logged("a", "jdbc").ends_with("/a%3Db%27%22"));
 }
+
+#[test]
+#[ignore]
+fn postgres_reset_recreates_the_database_and_reruns_seeds() {
+    let stack = Stack::new(&["a"]);
+    let path = stack.path();
+    let create = format!(
+        "docker compose -p {} -f {} exec -T pg psql -U appdb -d appdb -c 'create table if not exists t(x int)'",
+        stack.project("a"),
+        stack.compose_file("a")
+    );
+    let seed = stack.config_dir().join("seed.sql");
+    std::fs::create_dir_all(stack.config_dir()).unwrap();
+    std::fs::write(&seed, "insert into t values (1);").unwrap();
+    stack.config(&format!(
+        r#"env "a" {{
+  requires = {{ "pg" }},
+  pg = {{ database = "appdb", seed = {{ files = {{ "seed.sql" }}, after = "api" }} }},
+  processes = {{ api = {{
+    path = "{path}",
+    run = "until {create}; do sleep 1; done; echo ready; sleep 300",
+    ready = {{ log = "ready", timeout = 60 }},
+  }} }},
+}}"#
+    ));
+    stack.up("a");
+    let rows = || {
+        stack.scalar(
+            "a",
+            "appdb",
+            "appdb",
+            "select string_agg(x::text, ',' order by x) from t",
+        )
+    };
+    assert_eq!(rows(), "1");
+    assert!(
+        stack
+            .psql("a", "appdb", "appdb", "insert into t values (2)")
+            .status
+            .success()
+    );
+    assert_eq!(rows(), "1,2");
+
+    let mut session = stack
+        .compose("a")
+        .args(["exec", "-T", "pg", "psql", "-U", "appdb", "-d"])
+        .arg(conninfo("appdb"))
+        .args(["-c", "select pg_sleep(60)"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the open session");
+    let connected = || {
+        stack.scalar(
+            "a",
+            "postgres",
+            "postgres",
+            "select count(*) from pg_stat_activity where datname = 'appdb' and query like '%pg_sleep%' and pid <> pg_backend_pid()",
+        ) == "1"
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !connected() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session never connected"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+
+    let out = stack.coxia(&["reset", "a", "--yes"]);
+    let ended = session.try_wait();
+    let _ = session.kill();
+    let _ = session.wait();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        matches!(ended, Ok(Some(status)) if !status.success()),
+        "{ended:?}"
+    );
+    assert_eq!(rows(), "1");
+}

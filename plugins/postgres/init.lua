@@ -225,6 +225,14 @@ return coxia.plugin {
         )
         return result.code == 0
       end,
+      reset = function(svc, c, ctx)
+        require_contribution(svc, c, ctx)
+        local database = { { name = "db", value = c.database, label = "database" } }
+        admin(svc, ctx, database, "drop database if exists :\"db\" with (force);")
+        for _, file in ipairs(c.seed and c.seed.files or {}) do
+          ctx.store:set(seed_key(svc, c, file), "")
+        end
+      end,
       apply = function(svc, c, ctx)
         require_contribution(svc, c, ctx)
         local user = user_of(c)

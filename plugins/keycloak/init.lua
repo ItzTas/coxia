@@ -100,6 +100,10 @@ local function connect(svc, ctx)
   error("keycloak: cannot get an admin token: " .. failure.message, 0)
 end
 
+local function recreated_key(svc, c)
+  return "recreated:" .. svc.project .. ":" .. c.realm
+end
+
 local function client_secret(svc, ctx, realm, client_id)
   local kc = connect(svc, ctx).realm(realm)
   local found = kc.get("/clients?clientId=" .. client_id:gsub("[^%w%-._~]", function(char)
@@ -217,6 +221,14 @@ return coxia.plugin {
         }
         return response ~= nil and response.status == 200
       end,
+      reset = function(svc, c, ctx)
+        require_realm(svc, c, ctx)
+        local response = connect(svc, ctx).realm(c.realm).delete("")
+        if response.status ~= 404 and (response.status < 200 or response.status >= 300) then
+          error("keycloak: cannot delete realm `" .. c.realm .. "`: status " .. response.status, 0)
+        end
+        ctx.store:set(recreated_key(svc, c), true)
+      end,
       apply = function(svc, c, ctx)
         require_realm(svc, c, ctx)
         check_groups(c.groups)
@@ -237,15 +249,27 @@ return coxia.plugin {
           admin_url = url .. "/admin/master/console/#/" .. c.realm,
         }
       end,
-      summary = function(svc, c)
-        if not c or not c.users or #c.users == 0 then
+      summary = function(svc, c, ctx)
+        if not c then
           return nil
         end
-        local parts = {}
-        for _, user in ipairs(c.users) do
-          parts[#parts + 1] = user.name .. "/" .. user.password
+        local lines = {}
+        if c.users and #c.users > 0 then
+          local parts = {}
+          for _, user in ipairs(c.users) do
+            parts[#parts + 1] = user.name .. "/" .. user.password
+          end
+          lines[#lines + 1] = "users: " .. table.concat(parts, " · ")
         end
-        return { "users: " .. table.concat(parts, " · ") }
+        local key = recreated_key(svc, c)
+        if c.realm and ctx.store:get(key) then
+          lines[#lines + 1] = "note: user ids changed (realm recreated)"
+          ctx.store:set(key, false)
+        end
+        if #lines == 0 then
+          return nil
+        end
+        return lines
       end,
     },
   },
