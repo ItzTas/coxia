@@ -188,6 +188,9 @@ local function ensure_role(svc, c, ctx)
 end
 
 local function dump_file(ctx, c)
+  if c.database:find("[/\\]") or c.database == "." or c.database == ".." then
+    error("postgres: `database` `" .. c.database .. "` cannot be snapshotted: it is not safe as a file name")
+  end
   return ctx.snapshot_dir .. "/" .. c.database .. ".dump"
 end
 
@@ -278,20 +281,32 @@ return coxia.plugin {
           { name = "name", value = user, label = user_label(c) },
           { name = "db", value = c.database, label = "database" },
         }
+        local dump = dump_file(ctx, c)
+        local readable =
+          pcall(pg_tool, svc, ctx, { "pg_restore", "--list" }, { stdin_file = dump }, "reading the dump")
+        if not readable then
+          error("postgres: the snapshot's dump `" .. c.database .. ".dump` is missing or unreadable")
+        end
+        local files = c.seed and c.seed.files or {}
+        for _, file in ipairs(files) do
+          ctx.store:set(seed_key(svc, c, file), "")
+        end
         admin(svc, ctx, database, "drop database if exists :\"db\" with (force);")
         admin(svc, ctx, database, "create database :\"db\" owner :\"name\";")
         local argv = {
           "pg_restore",
           "--no-owner",
+          "--exit-on-error",
+          "--single-transaction",
           "--role=" .. user,
           "-U",
           SUPERUSER,
           "-d",
           conninfo(c.database),
         }
-        pg_tool(svc, ctx, argv, { stdin_file = dump_file(ctx, c) }, "pg_restore")
+        pg_tool(svc, ctx, argv, { stdin_file = dump }, "pg_restore")
         local seeds = saved and saved.seeds or {}
-        for _, file in ipairs(c.seed and c.seed.files or {}) do
+        for _, file in ipairs(files) do
           ctx.store:set(seed_key(svc, c, file), seeds[file] or "")
         end
       end,

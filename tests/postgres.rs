@@ -844,3 +844,50 @@ fn postgres_snapshot_of_binary_data() {
         hex
     );
 }
+
+fn dump_of(stack: &Stack, snapshot: &str) -> PathBuf {
+    let root = stack.state_dir().join("snapshots/a").join(snapshot);
+    for service in std::fs::read_dir(&root).unwrap().flatten() {
+        let dump = service.path().join("appdb.dump");
+        if dump.exists() {
+            return dump;
+        }
+    }
+    panic!("no dump under {}", root.display());
+}
+
+#[test]
+#[ignore]
+fn postgres_failed_restore_reseeds() {
+    let stack = Stack::new(&["a"]);
+    seeded_config(&stack, "insert into t values (1);");
+    stack.up("a");
+    assert!(
+        stack
+            .psql("a", "appdb", "appdb", "insert into t values (2)")
+            .status
+            .success()
+    );
+    let saved = stack.coxia(&["snapshot", "save", "one", "--env", "a"]);
+    assert!(saved.status.success(), "{}", stderr(&saved));
+
+    let dump = dump_of(&stack, "one");
+    let bytes = std::fs::read(&dump).unwrap();
+    std::fs::write(&dump, &bytes[..bytes.len() - 12]).unwrap();
+    let failed = stack.coxia(&["snapshot", "restore", "one", "--env", "a", "--yes"]);
+    assert_eq!(failed.status.code(), Some(1), "{}", stderr(&failed));
+    assert!(
+        stderr(&failed).contains("pg_restore failed"),
+        "{}",
+        stderr(&failed)
+    );
+
+    stack.up("a");
+    assert_eq!(rows(&stack), "1");
+
+    std::fs::remove_file(&dump).unwrap();
+    let missing = stack.coxia(&["snapshot", "restore", "one", "--env", "a", "--yes"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(stderr(&missing).contains("dump"), "{}", stderr(&missing));
+    assert_eq!(rows(&stack), "1");
+}
