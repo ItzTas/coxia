@@ -1,6 +1,6 @@
 mod common;
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Output, Stdio};
 
@@ -9,6 +9,7 @@ use common::Sandbox;
 use serde_json::Value;
 
 const USER_PASSWORD: &str = "dev-pass-1";
+const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
@@ -101,11 +102,95 @@ impl Stack {
     }
 
     fn config(&self, body: &str) {
+        self.service_config("", body);
+    }
+
+    fn shared_config(&self, body: &str) {
+        self.service_config("shared = true, ", body);
+    }
+
+    fn service_config(&self, extra: &str, body: &str) {
         self.sandbox.write_config(&format!(
-            r#"service "kc" {{ kind = "keycloak", port = {}, management_port = {} }}
+            r#"service "kc" {{ kind = "keycloak", {extra}port = {}, management_port = {} }}
 {body}"#,
             self.port, self.management_port
         ));
+    }
+
+    fn config_dir(&self) -> std::path::PathBuf {
+        self.sandbox.dir.path().join("config/coxia")
+    }
+
+    fn write_theme_jar(&self, name: &str, marker: &str) {
+        std::fs::create_dir_all(self.config_dir()).expect("create config dir");
+        let file = std::fs::File::create(self.config_dir().join(name)).expect("create jar");
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        let entries = [
+            (
+                "theme/coxtest/login/theme.properties",
+                "parent=keycloak.v2\n".to_string(),
+            ),
+            (
+                "theme/coxtest/login/messages/messages_en.properties",
+                format!("loginAccountTitle={marker}\n"),
+            ),
+        ];
+        for (entry, content) in entries {
+            writer.start_file(entry, options).expect("start jar entry");
+            writer
+                .write_all(content.as_bytes())
+                .expect("write jar entry");
+        }
+        writer.finish().expect("finish jar");
+    }
+
+    fn login_page(&self, realm: &str) -> String {
+        let base = format!("{}/realms/{realm}", self.url());
+        let mut url = reqwest::Url::parse(&format!("{base}/protocol/openid-connect/auth")).unwrap();
+        url.query_pairs_mut().extend_pairs([
+            ("client_id", "account-console"),
+            ("response_type", "code"),
+            ("scope", "openid"),
+            ("redirect_uri", &format!("{base}/account/")),
+            ("code_challenge", PKCE_CHALLENGE),
+            ("code_challenge_method", "S256"),
+        ]);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            client()
+                .get(url)
+                .send()
+                .await
+                .expect("login page request")
+                .text()
+                .await
+                .expect("login page body")
+        })
+    }
+
+    fn started_at(&self, env: &str) -> String {
+        let project = self.project(env);
+        let file = self.state_dir().join(format!("compose/{project}.json"));
+        let ps = Command::new("docker")
+            .args(["compose", "-p", &project, "-f"])
+            .arg(file)
+            .args(["ps", "-q", "kc"])
+            .current_dir(self.sandbox.dir.path())
+            .stderr(Stdio::null())
+            .output()
+            .expect("run docker compose ps");
+        let id = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+        assert!(!id.is_empty(), "no kc container in {project}");
+        let inspect = Command::new("docker")
+            .args(["inspect", "--format", "{{.State.StartedAt}}", &id])
+            .stderr(Stdio::null())
+            .output()
+            .expect("run docker inspect");
+        String::from_utf8_lossy(&inspect.stdout).trim().to_string()
     }
 
     fn env_block(&self, env: &str, contribution: &str) -> String {
@@ -277,9 +362,15 @@ impl Drop for Stack {
     fn drop(&mut self) {
         let vars = [("COXIA_COMPOSE_PREFIX", self.prefix.as_str())];
         common::stop_host_processes(&self.sandbox, &self.envs, &vars);
-        for env in &self.envs {
+        let shared = format!("{}-shared", self.prefix);
+        for project in self
+            .envs
+            .iter()
+            .map(|env| self.project(env))
+            .chain([shared])
+        {
             let _ = Command::new("docker")
-                .args(["compose", "-p", &self.project(env), "down", "-v"])
+                .args(["compose", "-p", &project, "down", "-v"])
                 .arg("--remove-orphans")
                 .current_dir(self.sandbox.dir.path())
                 .stdout(Stdio::null())
@@ -821,4 +912,103 @@ fn keycloak_reset_recreates_the_realm() {
     );
     let grant = stack.password_grant("t", "c", "usr", USER_PASSWORD, "openid");
     assert!(grant["access_token"].is_string(), "{grant}");
+}
+
+const THEMED_REALM: &str = r#"realm = "t", themes = { { jar = "theme.jar" } }"#;
+
+#[test]
+#[ignore]
+fn theme_is_installed_and_shown_on_the_login_page() {
+    let stack = Stack::new(&["a"]);
+    stack.write_theme_jar("theme.jar", "COXIA-MARKER-1");
+    stack.config(&stack.env_block("a", THEMED_REALM));
+    let out = stack.up("a");
+    assert!(out.status.success(), "coxia up a: {}", stderr(&out));
+
+    let page = stack.login_page("t");
+    assert!(page.contains("COXIA-MARKER-1"), "{page}");
+    assert_eq!(stack.admin_get("a", "/t")["loginTheme"], "coxtest");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!("login: {}/realms/t/account", stack.url())),
+        "{stdout}"
+    );
+}
+
+#[test]
+#[ignore]
+fn changed_theme_shows_after_up_without_restart() {
+    let stack = Stack::new(&["a"]);
+    stack.write_theme_jar("theme.jar", "COXIA-MARKER-1");
+    stack.config(&stack.env_block("a", THEMED_REALM));
+    stack.up_ok("a");
+    let started = stack.started_at("a");
+
+    stack.write_theme_jar("theme.jar", "COXIA-MARKER-2");
+    stack.up_ok("a");
+
+    let page = stack.login_page("t");
+    assert!(page.contains("COXIA-MARKER-2"), "{page}");
+    assert_eq!(stack.started_at("a"), started);
+}
+
+#[test]
+#[ignore]
+fn unknown_login_theme_is_refused() {
+    let stack = Stack::new(&["a"]);
+    stack.write_theme_jar("theme.jar", "COXIA-MARKER-1");
+    stack.config(&stack.env_block("a", THEMED_REALM));
+    stack.up_ok("a");
+
+    stack.config(&stack.env_block("a", &format!(r#"{THEMED_REALM}, login_theme = "nope""#)));
+    let out = stack.up("a");
+
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("nope"), "{}", stderr(&out));
+    assert_eq!(stack.admin_get("a", "/t")["loginTheme"], "coxtest");
+}
+
+#[test]
+#[ignore]
+fn same_theme_name_from_a_running_env_conflicts() {
+    let stack = Stack::new(&["a", "b"]);
+    stack.write_theme_jar("a.jar", "COXIA-MARKER-A");
+    stack.write_theme_jar("b.jar", "COXIA-MARKER-B");
+    let a = stack.env_block("a", r#"realm = "ta", themes = { { jar = "a.jar" } }"#);
+    let b = stack.env_block("b", r#"realm = "tb", themes = { { jar = "b.jar" } }"#);
+    stack.shared_config(&format!("{a}\n{b}"));
+    stack.up_ok("a");
+
+    let out = stack.up("b");
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let text = stderr(&out);
+    let jar = stack.config_dir().join("a.jar");
+    assert!(
+        text.contains(&format!(
+            "theme coxtest is installed by running env a from {}; give one of them another themeName",
+            jar.display()
+        )),
+        "{text}"
+    );
+
+    let down = stack.coxia(&["down", "a"]);
+    assert!(down.status.success(), "coxia down a: {}", stderr(&down));
+    stack.up_ok("b");
+    let page = stack.login_page("tb");
+    assert!(page.contains("COXIA-MARKER-B"), "{page}");
+}
+
+#[test]
+#[ignore]
+fn build_failure_shows_output() {
+    let stack = Stack::new(&["a"]);
+    stack.write_theme_jar("theme.jar", "COXIA-MARKER-1");
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", themes = { { jar = "theme.jar", build = "echo boom >&2; exit 3" } }"#,
+    ));
+    let out = stack.up("a");
+
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("boom"), "{}", stderr(&out));
 }

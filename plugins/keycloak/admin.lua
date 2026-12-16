@@ -183,21 +183,42 @@ local function array(list)
   return coxia.json.array(list)
 end
 
-local function ensure_realm(api, name, organizations)
+local THEME_KINDS = { "login", "account", "email" }
+
+local function theme_fields(themes)
+  local fields = {}
+  for _, kind in ipairs(THEME_KINDS) do
+    fields[kind .. "Theme"] = themes[kind]
+  end
+  return fields
+end
+
+local function ensure_realm(api, name, organizations, themes)
   api.scope = "realm"
   local path = "/admin/realms/" .. escape(name)
+  local fields = theme_fields(themes)
   local response = api.call("GET", path)
   if response.status == 404 then
-    api.must("POST", "/admin/realms", {
-      json = { realm = name, enabled = true, organizationsEnabled = organizations or nil },
-    })
+    fields.realm = name
+    fields.enabled = true
+    fields.organizationsEnabled = organizations or nil
+    api.must("POST", "/admin/realms", { json = fields })
     return
   end
   if response.status ~= 200 then
     error("keycloak: " .. describe(api.scope, "GET", path, response), 0)
   end
+  local changes = {}
   if organizations and not response.json.organizationsEnabled then
-    api.must("PUT", path, { json = { organizationsEnabled = true } })
+    changes.organizationsEnabled = true
+  end
+  for key, value in pairs(fields) do
+    if response.json[key] ~= value then
+      changes[key] = value
+    end
+  end
+  if next(changes) then
+    api.must("PUT", path, { json = changes })
   end
 end
 
@@ -604,9 +625,39 @@ function M.check(c)
   end
 end
 
-function M.converge(api, realm, c)
+function M.check_themes(api, themes)
+  if next(themes) == nil then
+    return
+  end
+  api.scope = nil
+  local available = (api.must("GET", "/admin/serverinfo").json or {}).themes or {}
+  for _, kind in ipairs(THEME_KINDS) do
+    local wanted = themes[kind]
+    if wanted and not names_of(available[kind])[wanted] then
+      local names = {}
+      for _, theme in ipairs(available[kind] or {}) do
+        names[#names + 1] = theme.name
+      end
+      table.sort(names)
+      error(
+        "keycloak: "
+          .. kind
+          .. "_theme: Keycloak has no "
+          .. kind
+          .. " theme `"
+          .. wanted
+          .. "` (it has: "
+          .. table.concat(names, ", ")
+          .. ")",
+        0
+      )
+    end
+  end
+end
+
+function M.converge(api, realm, c, themes)
   local base = "/admin/realms/" .. escape(realm)
-  ensure_realm(api, realm, c.organizations ~= nil)
+  ensure_realm(api, realm, c.organizations ~= nil, themes or {})
   ensure_roles(api, base, c.roles or {})
   for _, scope in ipairs(c.client_scopes or {}) do
     ensure_scope(api, base, scope)

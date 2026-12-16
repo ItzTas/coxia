@@ -1,4 +1,5 @@
 local admin = require("keycloak.admin")
+local themes = require("keycloak.themes")
 local token = require("keycloak.token")
 
 local IMAGE = "quay.io/keycloak/keycloak:26.8.2"
@@ -182,6 +183,10 @@ return coxia.plugin {
           groups = strings,
           organizations = strings,
         })),
+        themes = schema.opt(schema.list({ jar = "string", build = "string?", cwd = "string?" })),
+        login_theme = "string?",
+        account_theme = "string?",
+        email_theme = "string?",
         customize = "function?",
       },
       owns = function(c)
@@ -233,8 +238,10 @@ return coxia.plugin {
         require_realm(svc, c, ctx)
         check_groups(c.groups)
         admin.check(c)
+        local realm_themes = themes.realm_fields(c, themes.install(svc, c, ctx))
         local api = connect(svc, ctx)
-        admin.converge(api, c.realm, c)
+        admin.check_themes(api, realm_themes)
+        admin.converge(api, c.realm, c, realm_themes)
         if c.customize then
           c.customize(api.realm(c.realm))
         end
@@ -260,6 +267,9 @@ return coxia.plugin {
             parts[#parts + 1] = user.name .. "/" .. user.password
           end
           lines[#lines + 1] = "users: " .. table.concat(parts, " · ")
+        end
+        if c.themes and c.realm then
+          lines[#lines + 1] = "login: " .. url_of(svc) .. "/realms/" .. c.realm .. "/account"
         end
         local key = recreated_key(svc, c)
         if c.realm and ctx.store:get(key) then

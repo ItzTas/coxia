@@ -323,9 +323,50 @@ Contribution keys (exactly one of `realm` or `use`):
 | `groups` | List of `{ name, roles?, children? }`, nested up to 8 levels. Names cannot contain `/`. |
 | `organizations` | List of `{ name, alias?, domains? }`. Declaring any turns organizations on for the realm. The alias defaults to a slug of the name. Keycloak 26.8 refuses to change the alias of an existing organization. |
 | `users` | List of `{ name, password, email?, first_name?, last_name?, roles?, groups?, organizations? }`. Names need at least 3 characters and are lowercased. A missing email or name gets a development default. `groups` entries are full paths such as `/tenant/admins`. |
+| `themes` | List of `{ jar, build?, cwd? }`: theme jars to install, see Themes below. |
+| `login_theme` | Login theme of the realm. Defaults to the only installed theme that has a `login` type. |
+| `account_theme` | Account console theme of the realm. |
+| `email_theme` | Email theme of the realm. |
 | `customize` | `function(kc)` called last. `kc.get(path)`, `kc.post(path, body)`, `kc.put(path, body)` and `kc.delete(path)` call the admin API and return `{ status, json, body }`. Paths are relative to `/admin/realms/<realm>` and are not confined to it. |
 
-Exports: `url`, `realm`, `issuer_uri`, `admin_url`. The `up` summary lists the declared users with their passwords.
+Exports: `url`, `realm`, `issuer_uri`, `admin_url`. The `up` summary lists the declared users with their passwords. When `themes` is set, it also prints `login: <url>/realms/<realm>/account`, a page that shows the realm's login.
+
+Themes: on every `up`, `apply` first runs each entry's `build` with `sh -c` in `cwd`. `cwd` defaults to the env's base directory, which for a rule instance is the matched directory. If `build` exits non-zero, `up` fails and shows the last 20 lines of its output. Then the plugin reads the jar and copies each `theme/<name>/` folder in it into the Keycloak container as `/opt/keycloak/themes/<name>`, replacing the old copy. A relative `jar` or `cwd` resolves against the base directory. Keycloak in `start-dev` does not cache themes, so a changed theme shows up without a restart.
+
+If `login_theme` is not set and the jars hold exactly one theme with a `login` type, that theme becomes the realm's login theme. If they hold several, `up` fails and lists them. `login_theme`, `account_theme` and `email_theme` are applied on every `up`. A theme name Keycloak does not have fails `up` before the realm changes.
+
+A theme stays installed after `down`. The plugin records which env last installed each theme name on each Keycloak service. If a running env installed the same name from a different jar, `up` fails, names that env, and asks you to give one of the themes another `themeName`. If that env is down, `up` replaces its theme.
+
+One rule covers a set of Keycloakify theme repositories:
+
+```lua
+local dv = "~/Workspace/github.com/ItzTas/digitalventura"
+
+rule "kc-theme" {
+  applies = { dv .. "/*-keycloak", dv .. "/*-keycloak-theme" },
+  env = function(m)
+    return {
+      requires = { "keycloak" },
+      keycloak = {
+        realm  = m.name,
+        themes = { {
+          build = "yarn build-keycloak-theme",
+          jar   = "dist_keycloak/keycloak-theme-for-kc-all-other-versions.jar",
+        } },
+        users  = { { name = "teste", password = "teste" } },
+      },
+    }
+  end,
+}
+```
+
+From inside `foodv-keycloak`, `coxia up` builds the jar, starts the shared Keycloak if it is not running, creates the realm `foodv-keycloak` with the theme as its login theme and a test user, and prints the account URL. Edit the theme and run `coxia up` again to see the change. `coxia down` leaves the shared Keycloak running for the envs that still use it.
+
+Each theme repository gets its own realm, so a product's login never depends on which theme repository ran `up` last. A product env that wants the theme in its own realm names it once a theme instance has installed it:
+
+```lua
+keycloak = { realm = "gestao-dv", login_theme = "keycloak-theme" },
+```
 
 Command: `coxia <service> token <user> [--client ID] [--json] [--env ENV]` prints an access token for a declared user, so `curl -H "Authorization: Bearer $(coxia keycloak token admin)" ...` works. It uses the password grant with the password from `users`. The client is `--client ID`, or the only client with `direct_access = true`; with none or several it fails and says to set `direct_access = true` on one client or pass `--client`. For a confidential client (`public = false`) the secret is read through the admin API. `--json` prints `{ "version": 1, "token": { ... } }` with the whole token response. Keycloak errors are shown with their `error_description`.
 

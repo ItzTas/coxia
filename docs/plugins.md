@@ -178,6 +178,9 @@ To call a program inside the container, use `coxia.compose.exec`. Owned services
 | `coxia.wait.poll(check, timeout_secs, interval_ms?)` | running | Calls `check` until it returns a truthy value or the time runs out. Returns true or false. The interval defaults to 500 ms. |
 | `coxia.fs.read(path)`, `coxia.fs.write(path, content)` | running | Reads and writes files. `read` returns `nil` for a missing file. Allowed locations: the config directory, the state directory, every process `path`, and the directory of every loaded config file. Paths are normalized first, so `..` and symlinks cannot leave those folders. |
 | `coxia.hash.sha256(text)` | running | Returns the hex SHA-256 digest. |
+| `coxia.zip.list(archive)` | running | Returns the entry names of a zip archive (a jar works too), in archive order. `archive` follows the `coxia.fs` allowed locations. |
+| `coxia.zip.extract(archive, dest, prefix?)` | running | Writes the archive's entries into the folder `dest`, creating it. With `prefix`, only entries under that folder are written, with the prefix removed from their paths. Folders get mode 0755 and files 0644, and a file already at a target path is replaced. An entry with an absolute path or a `..` component, or a file with no name left after the prefix, fails the call before anything is written. Both paths follow the `coxia.fs` allowed locations. |
+| `coxia.state.envs()` | running | Returns the sorted names of the envs that have a state file, that is the envs that are running or partly running. |
 | `coxia.proc.spawn{ run, cwd, vars, log }` | running | Starts `run` with `sh` in a new process group and pipes its output to `log` with timestamps. Returns a handle. |
 | `coxia.proc.alive(handle)` | running | True while a non-zombie member of the group is alive and the leader's start time still matches. |
 | `coxia.proc.stop(handle, grace_secs)` | running | Sends TERM to the group, then KILL after the grace period. |
