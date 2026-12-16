@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn slug_lowercases_and_replaces() {
         assert_eq!(slug("My Theme"), "my-theme");
-        assert_eq!(slug("gestao-dv_keycloak.v2"), "gestao-dv_keycloak.v2");
+        assert_eq!(slug("shop-api_keycloak.v2"), "shop-api_keycloak.v2");
         assert_eq!(slug("ção"), "x--o");
     }
 
@@ -204,8 +204,8 @@ mod tests {
 
     #[test]
     fn instance_name_joins_rule_and_slug() {
-        let name = instance_name("kc-theme", Path::new("/w/Gestao-DV-Keycloak"));
-        assert_eq!(name, "kc-theme:gestao-dv-keycloak");
+        let name = instance_name("kc-theme", Path::new("/w/Shop-API-Keycloak"));
+        assert_eq!(name, "kc-theme:shop-api-keycloak");
     }
 
     #[test]
