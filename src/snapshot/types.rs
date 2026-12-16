@@ -46,8 +46,9 @@ pub struct RestorePlan {
 }
 
 impl RestorePlan {
-    pub fn service_dir(&self, service: &str) -> PathBuf {
-        self.dir.join(service)
+    pub fn service_dir(&self, service: &str) -> Result<PathBuf, StateError> {
+        crate::state::check_name(service)?;
+        Ok(self.dir.join(service))
     }
 }
 
@@ -88,5 +89,30 @@ pub enum SnapshotError {
 impl From<UpError> for SnapshotError {
     fn from(err: UpError) -> SnapshotError {
         SnapshotError::Targets(Box::new(err))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_dir_refuses_names_that_climb() {
+        let plan = RestorePlan {
+            manifest: Manifest {
+                version: MANIFEST_VERSION,
+                env: "shop".to_string(),
+                name: "a".to_string(),
+                created_at_ms: 0,
+                services: Default::default(),
+            },
+            dir: PathBuf::from("/s/shop/a"),
+        };
+        assert!(plan.service_dir("..").is_err());
+        assert!(plan.service_dir(".").is_err());
+        assert_eq!(
+            plan.service_dir("db").unwrap(),
+            PathBuf::from("/s/shop/a/db")
+        );
     }
 }

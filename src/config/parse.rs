@@ -262,7 +262,9 @@ pub(super) fn index<'a>(
 }
 
 fn valid_service_name(name: &str) -> bool {
-    !name.is_empty()
+    name.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric())
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
@@ -1086,7 +1088,7 @@ mod tests {
             .await
             .unwrap();
         assert!(config.services.contains_key("Pg_1.main-db"));
-        for name in ["pg db", "pg/x", "pg:1", ""] {
+        for name in ["pg db", "pg/x", "pg:1", "", ".", "..", "-a", "_a", ".a"] {
             let code = format!(r#"service "{name}" {{ kind = "plain" }}"#);
             let text = failure(&code).await;
             assert!(

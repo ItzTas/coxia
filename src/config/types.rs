@@ -179,7 +179,7 @@ pub enum ConfigError {
     )]
     ReservedEnvName { name: String, file: PathBuf },
     #[error(
-        "{}: service name `{name}` is invalid, it must match [a-zA-Z0-9._-]+",
+        "{}: service name `{name}` is invalid, it must match [a-zA-Z0-9][a-zA-Z0-9._-]*",
         .file.display()
     )]
     BadServiceName { name: String, file: PathBuf },

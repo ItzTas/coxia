@@ -238,6 +238,7 @@ async fn save_service(
     env: &str,
     entry: &ResetEntry,
 ) -> Result<ManifestEntry, SnapshotError> {
+    crate::state::check_name(&entry.service)?;
     let service_dir = dir.join(&entry.service);
     create_private_dir(&service_dir).map_err(io_error(&service_dir))?;
     let kind_call = kind_call_with(app, store, &entry.service, env, |ctx| {

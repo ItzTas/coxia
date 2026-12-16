@@ -145,7 +145,7 @@ Rule names match `[a-z0-9][a-z0-9._-]*` (no `:`). `env(m)` runs while the config
 service "name" { kind = "postgres", shared = true, keep = true, ...options }
 ```
 
-`kind` is required and must be provided by a plugin. `shared` runs one container for every env that requires the service, in the `<prefix>-shared` compose project. Without it, each env that requires the service gets its own container. `keep` (only meaningful with `shared`) leaves the container running after the last env using it goes down. The remaining keys are the kind's options. Service names match `[a-zA-Z0-9._-]+`.
+`kind` is required and must be provided by a plugin. `shared` runs one container for every env that requires the service, in the `<prefix>-shared` compose project. Without it, each env that requires the service gets its own container. `keep` (only meaningful with `shared`) leaves the container running after the last env using it goes down. The remaining keys are the kind's options. Service names match `[a-zA-Z0-9][a-zA-Z0-9._-]*`.
 
 ### settings
 

@@ -513,7 +513,7 @@ impl Run<'_> {
             }
             DataStep::Restore(plan) => {
                 let restore = step_function(def, kind, "restore")?;
-                set_snapshot_dir(&self.app.lua, ctx, &plan.service_dir(&def.name))?;
+                set_snapshot_dir(&self.app.lua, ctx, &plan.service_dir(&def.name)?)?;
                 let saved = &plan.manifest.services[&def.name].saved;
                 let options = SerializeOptions::new()
                     .serialize_none_to_null(false)
