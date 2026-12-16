@@ -820,13 +820,9 @@ fn postgres_snapshot_of_binary_data() {
     let block = stack.env_block("a", r#"database = "appdb""#, &[("url", "url")]);
     stack.config(&block);
     stack.up("a");
-    let mut bytes = [0u8; 256];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .expect("read /dev/urandom");
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    let sql = format!("create table b(d bytea); insert into b values (decode('{hex}', 'hex'))");
-    assert!(stack.psql("a", "appdb", "appdb", &sql).status.success());
+    let sql = "create table b(d bytea); insert into b select decode(string_agg(md5(random()::text), ''), 'hex') from generate_series(1, 131072)";
+    assert!(stack.psql("a", "appdb", "appdb", sql).status.success());
+    let digest = stack.scalar("a", "appdb", "appdb", "select md5(d) from b");
 
     let saved = stack.coxia(&["snapshot", "save", "bin", "--env", "a"]);
     assert!(saved.status.success(), "{}", stderr(&saved));
@@ -840,8 +836,8 @@ fn postgres_snapshot_of_binary_data() {
     let restored = stack.coxia(&["snapshot", "restore", "bin", "--env", "a", "--yes"]);
     assert!(restored.status.success(), "{}", stderr(&restored));
     assert_eq!(
-        stack.scalar("a", "appdb", "appdb", "select encode(d, 'hex') from b"),
-        hex
+        stack.scalar("a", "appdb", "appdb", "select md5(d) from b"),
+        digest
     );
 }
 

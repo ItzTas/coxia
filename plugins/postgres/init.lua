@@ -282,8 +282,8 @@ return coxia.plugin {
           { name = "db", value = c.database, label = "database" },
         }
         local dump = dump_file(ctx, c)
-        local readable =
-          pcall(pg_tool, svc, ctx, { "pg_restore", "--list" }, { stdin_file = dump }, "reading the dump")
+        local list = { "sh", "-c", "pg_restore --list > /dev/null && exec cat > /dev/null" }
+        local readable = pcall(pg_tool, svc, ctx, list, { stdin_file = dump }, "reading the dump")
         if not readable then
           error("postgres: the snapshot's dump `" .. c.database .. ".dump` is missing or unreadable")
         end
