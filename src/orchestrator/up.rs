@@ -15,6 +15,7 @@ use crate::lua::{Phase, set_phase};
 use crate::plugins::PluginError;
 use crate::state::{EnvSnapshot, EnvState, StateStore};
 
+use super::data::UpOptions;
 use super::hooks::{HookEvent, env_snapshot, run_after_hooks, run_hooks};
 use super::nodes::Run;
 use super::runner::Runners;
@@ -171,7 +172,7 @@ fn first_order(states: &BTreeMap<String, EnvState>) -> u64 {
         .map_or(1, |last| last + 1)
 }
 
-pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
+pub async fn up(app: &App, env: &str, options: &UpOptions) -> Result<UpReport, UpError> {
     set_phase(&app.lua, Phase::Running);
     let graph = Graph::build(app, env)?;
     let snapshots = snapshots(app, &graph)?;
@@ -201,6 +202,8 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
         states: RefCell::new(states),
         exports: RefCell::new(BTreeMap::new()),
         cancel: cancel_rx,
+        data: &options.data,
+        resets: RefCell::new(Vec::new()),
     };
 
     let order = graph.order();
@@ -300,10 +303,13 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
         .collect();
     let hook_failures = run_after_hooks(app, &store, HookEvent::AfterUp, &brought).await;
     let nodes = order.iter().filter_map(|id| reports.remove(id)).collect();
+    let mut reset = run.resets.take();
+    reset.sort_by(|left, right| left.service.cmp(&right.service));
     Ok(UpReport {
         env: env.to_string(),
         nodes,
         summary,
+        reset,
         hook_failures,
     })
 }

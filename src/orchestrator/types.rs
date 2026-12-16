@@ -20,10 +20,18 @@ pub struct NodeReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ResetEntry {
+    pub service: String,
+    pub kind: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UpReport {
     pub env: String,
     pub nodes: Vec<NodeReport>,
     pub summary: Vec<String>,
+    pub reset: Vec<ResetEntry>,
     #[serde(skip)]
     pub hook_failures: Vec<String>,
 }
@@ -114,6 +122,8 @@ fn format_tail(tail: &[String]) -> String {
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpError {
+    #[error("usage: {0}")]
+    Usage(String),
     #[error(transparent)]
     Graph(Box<GraphError>),
     #[error(transparent)]
@@ -146,6 +156,11 @@ impl From<GraphError> for UpError {
 pub enum DownError {
     #[error("env `{env}` is held by {}; stop them first or use --force", .holders.join(", "))]
     HeldBy { env: String, holders: Vec<String> },
+    #[error("the data of env `{env}` is in use by {}; stop them first or use --force", .dependants.join(", "))]
+    DataInUse {
+        env: String,
+        dependants: Vec<String>,
+    },
     #[error("env `{env}`: the state keeps changing, try again")]
     Busy { env: String },
     #[error(transparent)]

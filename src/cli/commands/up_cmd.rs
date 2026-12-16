@@ -5,7 +5,7 @@ use clap::Args;
 use crate::app::{App, UntrustedMode};
 use crate::cli::AppArgs;
 use crate::error::Error;
-use crate::orchestrator::{NodeReport, UpReport, up};
+use crate::orchestrator::{NodeReport, UpOptions, UpReport, up};
 use crate::select::resolve_env;
 
 #[derive(Debug, Args)]
@@ -26,7 +26,7 @@ fn node_line(node: &NodeReport) -> String {
     line
 }
 
-fn print_report(report: &UpReport) {
+pub fn print_report(report: &UpReport) {
     for node in &report.nodes {
         println!("{}", node_line(node));
     }
@@ -35,6 +35,15 @@ fn print_report(report: &UpReport) {
     }
     let names: Vec<&str> = report.nodes.iter().map(|node| node.name.as_str()).collect();
     println!("logs:  coxia logs [{}] -f", names.join("|"));
+}
+
+pub fn up_document(report: &UpReport) -> serde_json::Value {
+    serde_json::json!({
+        "version": 1,
+        "env": report.env,
+        "nodes": report.nodes,
+        "summary": report.summary,
+    })
 }
 
 pub fn hook_result(failures: &[String]) -> Result<(), Error> {
@@ -52,15 +61,9 @@ pub async fn up_cmd(_app_args: &AppArgs, args: UpArgs) -> Result<(), Error> {
     let app = App::load(cwd, UntrustedMode::Refuse).await?;
     let interactive = std::io::stdin().is_terminal();
     let env = resolve_env(&app, args.env.as_deref(), interactive)?;
-    let report = up(&app, &env).await?;
+    let report = up(&app, &env, &UpOptions::default()).await?;
     if args.json {
-        let document = serde_json::json!({
-            "version": 1,
-            "env": report.env,
-            "nodes": report.nodes,
-            "summary": report.summary,
-        });
-        println!("{document}");
+        println!("{}", up_document(&report));
         return hook_result(&report.hook_failures);
     }
     print_report(&report);

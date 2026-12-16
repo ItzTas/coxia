@@ -21,9 +21,10 @@ use crate::ready::wait_ready;
 use crate::state::{EnvState, NodeState, NodeStatus, StateError, StateStore, create_private_dir};
 
 use super::containers::{Holding, prune_holders};
+use super::data::{DataStep, owned_name};
 use super::kinds::kind_args;
 use super::runner::{Runners, runner_for};
-use super::types::{Failure, NodeReport, RunnerError};
+use super::types::{Failure, NodeReport, ResetEntry, RunnerError};
 use super::vars::{self, Exports};
 
 const ALIVE_POLL: Duration = Duration::from_millis(200);
@@ -39,6 +40,8 @@ pub(super) struct Run<'a> {
     pub exports: RefCell<Exports>,
     pub next_order: Cell<u64>,
     pub cancel: watch::Receiver<bool>,
+    pub data: &'a DataStep,
+    pub resets: RefCell<Vec<ResetEntry>>,
 }
 
 fn now_ms() -> u64 {
@@ -461,6 +464,13 @@ impl Run<'_> {
         let (def, kind) = self.kind_of(service)?;
         let (svc, ctx) = self.kind_args(def, kind, env)?;
         let contribution = self.contribution(env, service);
+        if let Value::Table(table) = &contribution
+            && env == self.root
+            && self.data.resets(service)
+            && used_owner(table).is_none()
+        {
+            self.reset_data(def, kind, (&svc, table, &ctx)).await?;
+        }
         if let (Some(apply), false) = (kind_function(kind, "apply")?, contribution.is_nil()) {
             let args = (svc.clone(), contribution.clone(), ctx.clone());
             call::<()>(&apply, &kind.plugin, "apply", args).await?;
@@ -480,6 +490,26 @@ impl Run<'_> {
             .borrow_mut()
             .insert((service.to_string(), env.to_string()), Value::Table(table));
         Ok(None)
+    }
+
+    async fn reset_data(
+        &self,
+        def: &ServiceDef,
+        kind: &KindImpl,
+        (svc, c, ctx): (&Table, &Table, &Table),
+    ) -> Result<(), Failure> {
+        let Some(reset) = kind_function(kind, "reset")? else {
+            return Err(Failure::node(format!("kind `{}` has no reset", def.kind)));
+        };
+        let args = (svc.clone(), c.clone(), ctx.clone());
+        call::<()>(&reset, &kind.plugin, "reset", args).await?;
+        let name = owned_name(kind, c, &self.root)?;
+        self.resets.borrow_mut().push(ResetEntry {
+            service: def.name.clone(),
+            kind: def.kind.clone(),
+            name,
+        });
+        Ok(())
     }
 
     async fn late(&self, service: &str, env: &str) -> Result<Option<NodeReport>, Failure> {

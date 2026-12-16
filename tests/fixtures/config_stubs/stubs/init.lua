@@ -1,4 +1,5 @@
 local function noop() end
+local function yes() return true end
 
 return coxia.plugin {
   name = "stubs",
@@ -17,7 +18,7 @@ return coxia.plugin {
         })),
       },
       fragment = noop,
-      ready = noop,
+      ready = yes,
       commands = {
         show = {
           help = "Show the contribution",
@@ -30,8 +31,13 @@ return coxia.plugin {
     pgstub = {
       options = { port = "integer" },
       contribution = { database = "string" },
+      owns = function(c) return c.database end,
       fragment = noop,
-      ready = noop,
+      ready = yes,
+      reset = function(svc, c, ctx)
+        ctx.store:set("reset:" .. c.database, (ctx.store:get("reset:" .. c.database) or 0) + 1)
+      end,
+      apply = function(svc, c, ctx) ctx.store:set("applied:" .. c.database, true) end,
     },
     plain = {
       options = { port = "integer?" },

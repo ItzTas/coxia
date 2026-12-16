@@ -103,6 +103,7 @@ impl Error {
             Error::EnvFile(err) => envfile_exit_code(err),
             Error::Graph(err) => graph_exit_code(err),
             Error::Up(err) => match &**err {
+                crate::orchestrator::UpError::Usage(_) => 2,
                 crate::orchestrator::UpError::Graph(err) => graph_exit_code(err),
                 crate::orchestrator::UpError::EnvFile { source, .. } => envfile_exit_code(source),
                 _ => 1,

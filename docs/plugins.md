@@ -119,6 +119,7 @@ kinds = {
     fragment = function(svc, ctx) return { image = "..." } end,
     ready = function(svc, ctx) return true end,
     apply = function(svc, c, ctx) end,
+    reset = function(svc, c, ctx) end,
     late_after = function(c) return { "api" } end,
     late = function(svc, c, ctx) end,
     exports = function(svc, c, ctx) return { url = "..." } end,
@@ -134,10 +135,11 @@ kinds = {
 | --- | --- | --- |
 | `options` | yes | Schema for the keys of the `service` call, besides `kind`, `shared` and `keep`. |
 | `contribution` | no | Schema for what an env writes under the service's name. Without it, envs cannot contribute. A contribution that is exactly `{ use = "<env>" }` skips this schema and shares that env's setup. |
-| `owns(c)` | no | Returns a name (a database, a realm) or `nil`. Two envs that own the same name on one service are an error. |
+| `owns(c)` | no | Returns a name (a database, a realm) or `nil`. Two envs that own the same name on one service are an error. `coxia reset` shows this name for what it deletes, or the env name when the kind has no `owns` or it returns `nil`. |
 | `fragment(svc, ctx)` | yes | Returns a compose service definition as a table, or `nil` for a kind with no container. Coxia validates it with `docker compose config`, writes it to a generated compose file and runs `docker compose up -d`. Named volumes such as `"data:/var/lib/data"` are prefixed with the service name and declared for you. Coxia escapes `$` in every string, so values reach the container literally. |
 | `ready(svc, ctx)` | yes | Returns true when the service accepts work. Coxia polls it every second until the timeout, and stops early if the container exits. |
 | `apply(svc, c, ctx)` | no | Configures the running service for one env's contribution (create a database, a realm). It must be safe to run again. |
+| `reset(svc, c, ctx)` | no | Deletes the data that `c` owns in the running service, so that the next `apply` creates it from nothing. It must also forget what the plugin's store remembers about that data, such as seed hashes. `coxia reset` calls it only for contributions the env owns (not `{ use = ... }`), after `ready` and before `apply`. A kind without it is skipped by `coxia reset`. |
 | `late_after(c)` | no | Returns process names that must be ready before `late` runs. Each must be a process of the env. |
 | `late(svc, c, ctx)` | no | Runs after `apply` and after the processes named by `late_after`. The postgres plugin loads seed files here. |
 | `exports(svc, c, ctx)` | no | Returns a table of values. These are what a process's `vars` function sees under the service's name. |

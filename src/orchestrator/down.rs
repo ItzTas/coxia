@@ -69,6 +69,41 @@ fn holds_shared_container(store: &StateStore, names: &BTreeSet<String>) -> Resul
     Ok(false)
 }
 
+async fn stop_process(runners: &Runners<'_>, node: &NodeState) -> Result<(), DownError> {
+    let Some(runner) = &node.runner else {
+        return Ok(());
+    };
+    if node.handle.is_null() || node.status == NodeStatus::Stopped {
+        return Ok(());
+    }
+    runners
+        .stop(runner, &node.handle, node.stop_grace_secs)
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn stop_process_nodes(
+    runners: &Runners<'_>,
+    store: &StateStore,
+    mut state: EnvState,
+) -> Result<(), DownError> {
+    let mut order: Vec<String> = state
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.runner.is_some())
+        .map(|(name, _)| name.clone())
+        .collect();
+    order.sort_by_key(|name| std::cmp::Reverse(state.nodes[name].start_order));
+    for name in order {
+        stop_process(runners, &state.nodes[&name]).await?;
+        if let Some(node) = state.nodes.get_mut(&name) {
+            node.status = NodeStatus::Stopped;
+        }
+        store.write_env(&state)?;
+    }
+    Ok(())
+}
+
 struct Downer<'a> {
     app: &'a App,
     store: &'a StateStore,
@@ -166,14 +201,10 @@ impl Downer<'_> {
         if let Some(container) = ContainerRef::of(node) {
             return self.stop_container(env, &container).await;
         }
-        let Some(runner) = &node.runner else {
+        if node.runner.is_none() {
             return Ok(Outcome::Skipped);
-        };
-        if !node.handle.is_null() && node.status != NodeStatus::Stopped {
-            self.runners
-                .stop(runner, &node.handle, node.stop_grace_secs)
-                .await?;
         }
+        stop_process(&self.runners, node).await?;
         Ok(Outcome::Stopped)
     }
 

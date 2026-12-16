@@ -55,6 +55,29 @@ If an `after_up` hook fails, the document is still printed and the exit code is 
 
 `nodes` are what was stopped, in stop order, with status `stopped`. `kept` lists shared services left running: `held_by` names the envs still using them, and `keep` is true when the service sets `keep = true`. `summary` is always `[]`. An env that was started only to serve this one and stopped with it gets its own entries in `nodes`.
 
+## coxia reset
+
+```json
+{
+  "version": 1,
+  "env": "shop",
+  "nodes": [
+    { "id": "service:postgres", "status": "ready", "runner": null, "url": null },
+    { "id": "process:api@shop", "status": "ready", "runner": "background", "url": null }
+  ],
+  "summary": [],
+  "reset": [
+    { "service": "postgres", "kind": "postgres", "name": "shop" }
+  ],
+  "skipped": [
+    { "service": "mail", "reason": "kind `mailpit` has no reset" }
+  ],
+  "stopped_dependants": ["shop-feature"]
+}
+```
+
+The `coxia up` document, plus three lists. `reset` holds the contributions whose data was deleted, sorted by service: `kind` is the service's kind and `name` is what the kind's `owns` returns (the env name when it has none). `skipped` holds the env's contributions that were left alone, with the reason: a `{ use = ... }` contribution or a kind without `reset`. It is `[]` with `--service`. `stopped_dependants` names the envs that `--force` stopped and did not bring back up, and is `[]` otherwise.
+
 ## coxia status
 
 ```json
