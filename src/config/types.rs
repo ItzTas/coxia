@@ -83,7 +83,7 @@ pub struct RuleDef {
 pub struct SeedSource {
     pub cwd: PathBuf,
     pub registered: Vec<RuleOrigin>,
-    pub live: Option<BTreeSet<String>>,
+    pub live: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]

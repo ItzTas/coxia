@@ -1018,7 +1018,7 @@ mod tests {
             let seeds = SeedSource {
                 cwd: cwd.to_path_buf(),
                 registered: Vec::new(),
-                live: None,
+                live: BTreeSet::new(),
             };
             self.build_seeded(&[("init.lua", code)], &seeds).await
         }
@@ -1489,7 +1489,7 @@ mod tests {
                     dir,
                 },
             ],
-            live: None,
+            live: BTreeSet::from(["kc:b-keycloak".to_string()]),
         };
         let config = fixture
             .build_seeded(&[("init.lua", &code)], &seeds)
@@ -1669,7 +1669,7 @@ mod tests {
                 rule: "kc".into(),
                 dir: other.clone(),
             }],
-            live: None,
+            live: BTreeSet::from(["kc:a-keycloak".to_string()]),
         };
         let code = theme_rule(&root, "return {}");
         let err = fixture
@@ -1737,7 +1737,7 @@ mod tests {
         let seeds = SeedSource {
             cwd,
             registered: Vec::new(),
-            live: None,
+            live: BTreeSet::new(),
         };
         let phase = || *fixture.lua.app_data_ref::<crate::lua::Phase>().unwrap();
         for (body, fails) in [("return {}", false), (r#"coxia.exec({ "true" })"#, true)] {

@@ -187,14 +187,14 @@ pub async fn up(app: &App, env: &str, options: &UpOptions) -> Result<UpReport, U
         true => Some(store.lock_shared()?),
         false => None,
     };
-    if let Some(services) = options.data.services() {
-        clear_for_data(app, &store, env, &services).await?;
-    }
     let origins: Vec<_> = names
         .iter()
         .filter_map(|name| app.config.envs[name].rule.clone())
         .collect();
     store.record_instances(&origins)?;
+    if let Some(services) = options.data.services() {
+        clear_for_data(app, &store, env, &services).await?;
+    }
     let mut interrupt = signal(SignalKind::interrupt()).map_err(UpError::Signal)?;
     let brought = brought_up(app, &store, &graph, env).await?;
     for name in &brought {

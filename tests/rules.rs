@@ -307,3 +307,76 @@ fn a_corrupt_registry_warns_and_commands_still_work() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(stderr(&out).contains("instances.json"), "{}", stderr(&out));
 }
+
+fn stale_after_down(sandbox: &Sandbox) -> PathBuf {
+    let dir = matched_dir(sandbox);
+    sandbox.write_config(&theme_rule(&root(sandbox)));
+    let down = up_inside(sandbox, &dir);
+    let out = sandbox.coxia_in(&dir, &["down", INSTANCE]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    std::mem::forget(down);
+    dir
+}
+
+#[test]
+fn a_prune_that_cannot_write_only_warns() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+    let dir = stale_after_down(&sandbox);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let state = sandbox.dir.path().join("state/coxia");
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let out = sandbox.coxia_in(sandbox.dir.path(), &["list"]);
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("instances.json"), "{}", stderr(&out));
+}
+
+#[test]
+fn an_entry_whose_rule_sits_in_a_skipped_file_survives() {
+    let sandbox = Sandbox::new();
+    let root = root(&sandbox);
+    stale_after_down(&sandbox);
+    sandbox.write_config("");
+    let other = root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join(".coxia.lua"), theme_rule(&root)).unwrap();
+    let out = sandbox.coxia_in(&other, &["list"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("not trusted"), "{}", stderr(&out));
+    assert_eq!(
+        registry(&sandbox)["instances"][INSTANCE]["rule"],
+        "kc-theme"
+    );
+}
+
+#[test]
+fn a_removed_rule_is_forgotten_when_every_file_loaded() {
+    let sandbox = Sandbox::new();
+    stale_after_down(&sandbox);
+    sandbox.write_config("");
+    listed(&sandbox, sandbox.dir.path());
+    assert!(
+        registry(&sandbox)["instances"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn up_with_a_corrupt_registry_fails_and_leaves_the_file_alone() {
+    let sandbox = Sandbox::new();
+    let dir = matched_dir(&sandbox);
+    sandbox.write_config(&theme_rule(&root(&sandbox)));
+    let state = sandbox.dir.path().join("state/coxia");
+    std::fs::create_dir_all(&state).unwrap();
+    let file = state.join("instances.json");
+    std::fs::write(&file, "{oops").unwrap();
+    let out = sandbox.coxia_in(&dir, &["up"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("instances.json"), "{}", stderr(&out));
+    assert_eq!(std::fs::read(&file).unwrap(), b"{oops");
+    let out = sandbox.coxia_in(&dir, &["status", "--json"]);
+    assert_eq!(json(&out)["envs"].as_array().map_or(0, Vec::len), 0);
+}

@@ -134,10 +134,12 @@ impl App {
         let seeds = SeedSource {
             cwd: cwd.clone(),
             registered: known.instances.values().cloned().collect(),
-            live: Some(store.env_names()?.into_iter().collect()),
+            live: store.env_names()?.into_iter().collect(),
         };
         let config = build_config(decls, &registry, &paths, &seeds)?;
-        store.prune_instances(&known, &config.rules, &paths)?;
+        if let Err(err) = store.prune_instances(&known, &config.rules, skipped.is_empty(), &paths) {
+            eprintln!("coxia: warning: could not prune the instance registry: {err}");
+        }
         reject_builtin_commands(&registry, &config)?;
         reject_clashing_services(&registry, &config)?;
         allow_process_paths(&lua, &config);

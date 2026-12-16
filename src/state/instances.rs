@@ -18,11 +18,12 @@ impl InstanceRegistry {
         &mut self,
         rules: &BTreeMap<String, RuleDef>,
         live: &BTreeSet<String>,
+        undeclared_is_stale: bool,
         paths: &Paths,
     ) -> bool {
         let before = self.instances.len();
         self.instances
-            .retain(|_, entry| !is_stale(rules, entry, live, paths));
+            .retain(|_, entry| !is_stale(rules, entry, live, undeclared_is_stale, paths));
         self.instances.len() != before
     }
 }
@@ -81,16 +82,17 @@ impl StateStore {
         &self,
         seen: &InstanceRegistry,
         rules: &BTreeMap<String, RuleDef>,
+        rules_complete: bool,
         paths: &Paths,
     ) -> Result<(), StateError> {
         let live: BTreeSet<String> = self.env_names()?.into_iter().collect();
-        if !seen.clone().prune(rules, &live, paths) {
+        if !seen.clone().prune(rules, &live, rules_complete, paths) {
             return Ok(());
         }
         let _guard = self.lock_instances()?;
         let mut registry = self.read_instances()?;
         let live: BTreeSet<String> = self.env_names()?.into_iter().collect();
-        if registry.prune(rules, &live, paths) {
+        if registry.prune(rules, &live, rules_complete, paths) {
             registry.version = STATE_VERSION;
             self.write_instances(&registry)?;
         }
@@ -150,7 +152,7 @@ mod tests {
 
     fn pruned(fixture: &Fixture, registry: &mut InstanceRegistry) -> bool {
         let live: BTreeSet<String> = fixture.store.env_names().unwrap().into_iter().collect();
-        registry.prune(&fixture.rules, &live, &fixture.paths)
+        registry.prune(&fixture.rules, &live, true, &fixture.paths)
     }
 
     #[test]
@@ -231,7 +233,7 @@ mod tests {
         let seen = fixture.store.read_instances().unwrap();
         fixture
             .store
-            .prune_instances(&seen, &fixture.rules, &fixture.paths)
+            .prune_instances(&seen, &fixture.rules, true, &fixture.paths)
             .unwrap();
         assert_eq!(fixture.store.read_instances().unwrap().instances.len(), 1);
     }

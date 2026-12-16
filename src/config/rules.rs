@@ -97,11 +97,10 @@ pub(super) fn collect_seeds(
         })
         .collect();
     for entry in &source.registered {
-        let stale = source
-            .live
-            .as_ref()
-            .is_some_and(|live| is_stale(rules, entry, live, paths));
-        if rules.contains_key(&entry.rule) && !stale && !seeds.contains(entry) {
+        if rules.contains_key(&entry.rule)
+            && !is_stale(rules, entry, &source.live, true, paths)
+            && !seeds.contains(entry)
+        {
             seeds.push(entry.clone());
         }
     }
@@ -112,13 +111,14 @@ pub fn is_stale(
     rules: &BTreeMap<String, RuleDef>,
     entry: &RuleOrigin,
     live: &BTreeSet<String>,
+    undeclared_is_stale: bool,
     paths: &Paths,
 ) -> bool {
     if live.contains(&instance_name(&entry.rule, &entry.dir)) {
         return false;
     }
     match rules.get(&entry.rule) {
-        None => true,
+        None => undeclared_is_stale,
         Some(rule) => {
             !entry.dir.is_dir()
                 || nearest_match(rule, &entry.dir, paths).as_deref() != Some(entry.dir.as_path())
