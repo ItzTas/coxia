@@ -155,6 +155,17 @@ pub enum ConfigError {
         dir: PathBuf,
         message: String,
     },
+    #[error(
+        "{}: env `{name}` starts with `{rule}:`, which is reserved for the instances of rule `{rule}` ({})",
+        .file.display(),
+        .rule_file.display()
+    )]
+    EnvUnderRule {
+        name: String,
+        file: PathBuf,
+        rule: String,
+        rule_file: PathBuf,
+    },
     #[error("`{name}` is made by both {first} and {second}")]
     InstanceClash {
         name: String,

@@ -135,7 +135,7 @@ A rule makes an env, called an instance, for the directory you run Coxia in. Whe
 
 The instance is named `<rule>:<slug>`. The slug is `m.name` in lowercase, with every character outside `[a-z0-9._-]` replaced by `-`, and an `x` in front when it does not start with a letter or digit. From `~/code/shop-keycloak/src`, the rule above makes `kc-theme:shop-keycloak`. An instance works like any env with `up`, `down`, `status`, `logs`, `reset` and snapshots, and it applies anywhere inside its directory. When the current directory matches both envs and rules, all of them are candidates for the prompt described under Commands.
 
-Rule names match `[a-z0-9][a-z0-9._-]*` (no `:`). `env(m)` runs while the configuration loads, so it can only declare, as at the top of a file. An error in it is a configuration error (exit 2) that names the rule, its file and the matched directory. An instance name that equals a declared env, or maps to the same compose project and tmux session as one, is a configuration error. `requires` cannot name a rule or an instance.
+Rule names match `[a-z0-9][a-z0-9._-]*` (no `:`). `env(m)` runs while the configuration loads. It returns the env table and nothing more: it cannot call the `coxia` functions that touch the system (such as `coxia.exec`), and it cannot call `env`, `rule`, `service`, `include` or any other declaration. An error in it is a configuration error (exit 2) that names the rule, its file and the matched directory. An env whose name starts with `<rule>:` is a configuration error, because that prefix belongs to the rule's instances. So is an instance that maps to the same compose project and tmux session as an env. `requires` cannot name a rule or an instance.
 
 ### service
 

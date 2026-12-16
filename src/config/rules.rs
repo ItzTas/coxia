@@ -131,9 +131,13 @@ pub(super) fn instance_decl(rule: &RuleDef, seed: &RuleOrigin) -> Result<RawDecl
     m.set("dir", seed.dir.display().to_string())
         .and_then(|()| m.set("name", last_component(&seed.dir)))
         .map_err(|err| fail(err.to_string()))?;
+    let previous = lua.app_data_ref::<Phase>().map(|phase| *phase);
     set_phase(&lua, Phase::Loading);
-    let value: Value =
-        call_sync(&rule.env, CONFIG_PLUGIN, "env", m).map_err(|err| fail(call_message(err)))?;
+    let called: Result<Value, PluginError> = call_sync(&rule.env, CONFIG_PLUGIN, "env", m);
+    if let Some(previous) = previous {
+        set_phase(&lua, previous);
+    }
+    let value = called.map_err(|err| fail(call_message(err)))?;
     let Value::Table(table) = value else {
         return Err(fail(format!(
             "env(m) must return a table, got {}",

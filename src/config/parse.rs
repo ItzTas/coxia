@@ -817,6 +817,19 @@ fn check_rule_names(
     services: &[RawDecl],
     envs: &[RawDecl],
 ) -> Result<(), ConfigError> {
+    for env in envs {
+        let Some((prefix, _)) = env.name.split_once(':') else {
+            continue;
+        };
+        if let Some(rule) = rules.get(prefix) {
+            return Err(ConfigError::EnvUnderRule {
+                name: env.name.clone(),
+                file: env.origin.clone(),
+                rule: rule.name.clone(),
+                rule_file: rule.origin.clone(),
+            });
+        }
+    }
     for rule in rules.values() {
         let others = envs
             .iter()
@@ -844,22 +857,17 @@ struct Instance {
 fn instance_decls(
     rules: &BTreeMap<String, RuleDef>,
     seeds: Vec<RuleOrigin>,
-    env_decls: &BTreeMap<&str, &RawDecl>,
 ) -> Result<BTreeMap<String, Instance>, ConfigError> {
     let mut instances: BTreeMap<String, Instance> = BTreeMap::new();
     for seed in seeds {
         let rule = &rules[&seed.rule];
         let name = instance_name(&rule.name, &seed.dir);
-        let clash = |first: String| ConfigError::InstanceClash {
-            name: name.clone(),
-            first,
-            second: describe(&seed),
-        };
-        if let Some(env) = env_decls.get(name.as_str()) {
-            return Err(clash(format!("env in {}", env.origin.display())));
-        }
         if let Some(first) = instances.get(&name) {
-            return Err(clash(describe(&first.seed)));
+            return Err(ConfigError::InstanceClash {
+                name,
+                first: describe(&first.seed),
+                second: describe(&seed),
+            });
         }
         let decl = instance_decl(rule, &seed)?;
         instances.insert(name, Instance { decl, seed });
@@ -891,7 +899,7 @@ pub fn build_config(
     let env_decls = index("env", &raw.envs)?;
     check_namespaces(registry, &raw.services, &raw.envs)?;
     check_rule_names(&rules, &raw.services, &raw.envs)?;
-    let instances = instance_decls(&rules, collect_seeds(&rules, seeds, paths), &env_decls)?;
+    let instances = instance_decls(&rules, collect_seeds(&rules, seeds, paths))?;
     let instance_raws = instances.values().map(|instance| &instance.decl);
     check_env_slugs(env_decls.values().copied().chain(instance_raws))?;
     let env_names: BTreeSet<String> = env_decls.keys().map(|name| name.to_string()).collect();
@@ -1624,20 +1632,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn instance_named_like_an_env_is_rejected_naming_both() {
+    async fn env_named_under_a_rule_prefix_is_rejected() {
         let fixture = Fixture::new().await;
         let root = fixture.root();
-        let cwd = fixture.made_dir("work/a-keycloak");
         let code = format!(
-            r#"{} env "kc:a-keycloak" {{}}"#,
+            r#"{} env "kc:a-keycloak" {{}} env "x" {{ requires = {{ "kc:a-keycloak" }} }}"#,
             theme_rule(&root, "return {}")
         );
-        let err = fixture.build_in(&cwd, &code).await.unwrap_err();
-        assert!(matches!(err, ConfigError::InstanceClash { .. }), "{err}");
+        let err = fixture.build_one(&code).await.unwrap_err();
+        assert!(matches!(err, ConfigError::EnvUnderRule { .. }), "{err}");
         let text = err.to_string();
-        assert!(text.contains("`kc:a-keycloak`"), "{text}");
+        assert!(text.contains("env `kc:a-keycloak`"), "{text}");
+        assert!(text.contains("rule `kc`"), "{text}");
         assert!(text.contains("repo/init.lua"), "{text}");
-        assert!(text.contains(&cwd.display().to_string()), "{text}");
+        let config = fixture
+            .build_one(&format!(
+                r#"{} env "kcx:a" {{}}"#,
+                theme_rule(&root, "return {}")
+            ))
+            .await
+            .unwrap();
+        assert!(config.envs.contains_key("kcx:a"));
     }
 
     #[tokio::test]
@@ -1679,5 +1694,61 @@ mod tests {
             err.to_string().contains("both map to `kc-a-keycloak`"),
             "{err}"
         );
+    }
+
+    #[tokio::test]
+    async fn rule_env_cannot_declare() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        let cwd = fixture.made_dir("work/a-keycloak");
+        let calls = [
+            ("env", r#"env "hidden" {}"#),
+            ("service", r#"service "svc" { kind = "plain" }"#),
+            ("include", r#"include { "/nonexistent" }"#),
+            (
+                "rule",
+                r#"rule "r2" { applies = {}, env = function() end }"#,
+            ),
+            ("hook", r#"hook "after_up" (function() end)"#),
+            ("settings", r#"settings { runner = "tmux" }"#),
+        ];
+        for (call, body) in calls {
+            let code = theme_rule(&root, &format!("{body} return {{}}"));
+            let err = fixture.build_in(&cwd, &code).await.unwrap_err();
+            assert!(matches!(err, ConfigError::Rule { .. }), "{err}");
+            let text = err.to_string();
+            assert!(
+                text.contains(&format!(
+                    "`{call}` cannot be called inside a rule's env function"
+                )),
+                "{text}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rule_env_runs_while_loading_and_leaves_the_phase_as_it_was() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        let cwd = fixture.made_dir("work/a-keycloak");
+        let seeds = SeedSource {
+            cwd,
+            registered: Vec::new(),
+        };
+        let phase = || *fixture.lua.app_data_ref::<crate::lua::Phase>().unwrap();
+        for (body, fails) in [("return {}", false), (r#"coxia.exec({ "true" })"#, true)] {
+            let sink = Declarations::new();
+            let path = root.join("repo/init.lua");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, theme_rule(&root, body)).unwrap();
+            evaluate_file(&fixture.lua, &path, &sink).await.unwrap();
+            crate::lua::set_phase(&fixture.lua, crate::lua::Phase::Running);
+            let built = build_config(sink, &fixture.registry, &fixture.paths, &seeds);
+            assert_eq!(built.is_err(), fails, "{body}");
+            if let Err(err) = built {
+                assert!(err.to_string().contains("while the configuration"), "{err}");
+            }
+            assert_eq!(phase(), crate::lua::Phase::Running, "{body}");
+        }
     }
 }

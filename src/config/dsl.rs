@@ -32,6 +32,7 @@ pub struct Raw {
     pub settings: Vec<(PathBuf, Table)>,
     pub hooks: Vec<RawHook>,
     pub includes: Vec<(PathBuf, String)>,
+    sealed: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -47,7 +48,19 @@ impl Declarations {
     }
 
     pub(super) fn take(&self) -> Raw {
-        std::mem::take(&mut *self.0.borrow_mut())
+        let mut raw = self.0.borrow_mut();
+        let taken = std::mem::take(&mut *raw);
+        raw.sealed = true;
+        taken
+    }
+
+    fn check_open(&self, call: &str) -> mlua::Result<()> {
+        if !self.0.borrow().sealed {
+            return Ok(());
+        }
+        Err(mlua::Error::external(format!(
+            "`{call}` cannot be called inside a rule's env function or after the configuration has loaded"
+        )))
     }
 
     fn set_current(&self, file: &Path) {
@@ -67,9 +80,15 @@ impl Declarations {
 
 type Pick = fn(&mut Raw) -> &mut Vec<RawDecl>;
 
-fn named_declarer(lua: &Lua, sink: &Declarations, pick: Pick) -> mlua::Result<Function> {
+fn named_declarer(
+    lua: &Lua,
+    sink: &Declarations,
+    call: &'static str,
+    pick: Pick,
+) -> mlua::Result<Function> {
     let sink = sink.clone();
     lua.create_function(move |lua, name: String| {
+        sink.check_open(call)?;
         let sink = sink.clone();
         lua.create_function(move |lua, table: Table| {
             let origin = sink.origin(lua);
@@ -87,6 +106,7 @@ fn named_declarer(lua: &Lua, sink: &Declarations, pick: Pick) -> mlua::Result<Fu
 fn hook_declarer(lua: &Lua, sink: &Declarations) -> mlua::Result<Function> {
     let sink = sink.clone();
     lua.create_function(move |lua, event: String| {
+        sink.check_open("hook")?;
         let sink = sink.clone();
         lua.create_function(move |lua, function: Function| {
             let hook = RawHook {
@@ -102,22 +122,22 @@ fn hook_declarer(lua: &Lua, sink: &Declarations) -> mlua::Result<Function> {
 
 fn install_globals(lua: &Lua, sink: &Declarations) -> mlua::Result<()> {
     let globals = lua.globals();
-    globals.set("env", named_declarer(lua, sink, |raw| &mut raw.envs)?)?;
-    globals.set("rule", named_declarer(lua, sink, |raw| &mut raw.rules)?)?;
-    globals.set(
-        "service",
-        named_declarer(lua, sink, |raw| &mut raw.services)?,
-    )?;
-    globals.set("format", named_declarer(lua, sink, |raw| &mut raw.formats)?)?;
-    globals.set(
-        "command",
-        named_declarer(lua, sink, |raw| &mut raw.commands)?,
-    )?;
+    let declarers: [(&'static str, Pick); 5] = [
+        ("env", |raw| &mut raw.envs),
+        ("rule", |raw| &mut raw.rules),
+        ("service", |raw| &mut raw.services),
+        ("format", |raw| &mut raw.formats),
+        ("command", |raw| &mut raw.commands),
+    ];
+    for (call, pick) in declarers {
+        globals.set(call, named_declarer(lua, sink, call, pick)?)?;
+    }
     globals.set("hook", hook_declarer(lua, sink)?)?;
     let settings_sink = sink.clone();
     globals.set(
         "settings",
         lua.create_function(move |lua, table: Table| {
+            settings_sink.check_open("settings")?;
             let origin = settings_sink.origin(lua);
             settings_sink.0.borrow_mut().settings.push((origin, table));
             Ok(())
@@ -127,6 +147,7 @@ fn install_globals(lua: &Lua, sink: &Declarations) -> mlua::Result<()> {
     globals.set(
         "include",
         lua.create_function(move |lua, paths: Vec<String>| {
+            include_sink.check_open("include")?;
             let origin = include_sink.origin(lua);
             let mut raw = include_sink.0.borrow_mut();
             raw.includes

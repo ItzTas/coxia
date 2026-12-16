@@ -135,7 +135,7 @@ env "{INSTANCE}" {{ processes = {{}} }}
     let out = sandbox.coxia_in(&dir, &["list"]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     let text = stderr(&out);
-    assert!(text.contains(&format!("`{INSTANCE}`")), "{text}");
+    assert!(text.contains(&format!("env `{INSTANCE}`")), "{text}");
+    assert!(text.contains("rule `kc-theme`"), "{text}");
     assert!(text.contains("init.lua"), "{text}");
-    assert!(text.contains(&dir.display().to_string()), "{text}");
 }
