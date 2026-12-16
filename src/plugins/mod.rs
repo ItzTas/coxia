@@ -12,6 +12,7 @@ use crate::schema::{Fields, Scalar, Schema, SchemaError};
 
 pub use builtin::BUILTINS;
 use builtin::{MODULES, install_modules};
+pub(crate) use types::without_traceback;
 pub use types::{
     CommandImpl, FormatImpl, HookImpl, KindImpl, PluginError, PluginInfo, PluginRegistry,
     PluginSource, Provides, RunnerImpl,

@@ -47,13 +47,30 @@ fn matches(pattern: &str, candidate: &Path) -> bool {
     build_glob(pattern).is_ok_and(|glob| glob.compile_matcher().is_match(candidate))
 }
 
+fn canonical_dir(dir: &Path) -> PathBuf {
+    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
+pub(crate) fn nearest_matching_ancestor(
+    patterns: &[String],
+    cwd: &Path,
+    paths: &Paths,
+) -> Option<PathBuf> {
+    let patterns: Vec<String> = patterns
+        .iter()
+        .map(|pattern| canonical_pattern(pattern, paths))
+        .collect();
+    canonical_dir(cwd)
+        .ancestors()
+        .find(|candidate| patterns.iter().any(|pattern| matches(pattern, candidate)))
+        .map(Path::to_path_buf)
+}
+
 pub fn applies_here(env: &EnvDef, cwd: &Path, paths: &Paths) -> bool {
-    let here = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    env.applies.iter().any(|pattern| {
-        let pattern = canonical_pattern(pattern, paths);
-        here.ancestors()
-            .any(|candidate| matches(&pattern, candidate))
-    })
+    match &env.rule {
+        Some(rule) => canonical_dir(cwd).starts_with(&rule.dir),
+        None => nearest_matching_ancestor(&env.applies, cwd, paths).is_some(),
+    }
 }
 
 fn choose(candidates: Vec<String>) -> Result<String, SelectError> {
@@ -137,6 +154,8 @@ mod tests {
         EnvDef {
             name: "e".into(),
             origin: PathBuf::new(),
+            base_dir: PathBuf::new(),
+            rule: None,
             applies: applies.to_vec(),
             groups: Vec::new(),
             requires: Vec::new(),
@@ -203,5 +222,25 @@ mod tests {
             &root.join("repo-a/src/deep"),
             &paths
         ));
+    }
+
+    #[test]
+    fn an_instance_applies_inside_its_matched_dir() {
+        let (_dir, root) = tree();
+        let paths = paths(&root);
+        let instance = EnvDef {
+            rule: Some(crate::config::RuleOrigin {
+                rule: "r".into(),
+                dir: root.join("repo-a"),
+            }),
+            ..env(&[])
+        };
+        assert!(applies_here(
+            &instance,
+            &root.join("repo-a/src/deep"),
+            &paths
+        ));
+        assert!(applies_here(&instance, &root.join("repo-a"), &paths));
+        assert!(!applies_here(&instance, &root.join("x/y-api"), &paths));
     }
 }

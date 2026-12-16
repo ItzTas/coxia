@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use mlua::{Function, Table};
+use serde::{Deserialize, Serialize};
 
 use crate::plugins::{CommandImpl, FormatImpl, HookImpl};
 use crate::schema::SchemaError;
@@ -51,6 +52,8 @@ pub struct LogsDef {
 pub struct EnvDef {
     pub name: String,
     pub origin: PathBuf,
+    pub base_dir: PathBuf,
+    pub rule: Option<RuleOrigin>,
     pub applies: Vec<String>,
     pub groups: Vec<String>,
     pub requires: Vec<String>,
@@ -60,6 +63,26 @@ pub struct EnvDef {
     pub contributions: BTreeMap<String, Table>,
     pub logs: LogsDef,
     pub plugin_settings: BTreeMap<String, Table>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RuleOrigin {
+    pub rule: String,
+    pub dir: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct RuleDef {
+    pub name: String,
+    pub origin: PathBuf,
+    pub applies: Vec<String>,
+    pub env: Function,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SeedSource {
+    pub cwd: PathBuf,
+    pub registered: Vec<RuleOrigin>,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +103,7 @@ pub struct Settings {
 #[derive(Debug)]
 pub struct Config {
     pub envs: BTreeMap<String, EnvDef>,
+    pub rules: BTreeMap<String, RuleDef>,
     pub services: BTreeMap<String, ServiceDef>,
     pub settings: Settings,
     pub formats: BTreeMap<String, FormatImpl>,
@@ -120,6 +144,24 @@ pub enum ConfigError {
     )]
     BadEnvName { name: String, file: PathBuf },
     #[error(
+        "{}: rule name `{name}` is invalid, it must match [a-z0-9][a-z0-9._-]*",
+        .file.display()
+    )]
+    BadRuleName { name: String, file: PathBuf },
+    #[error("{}: rule `{rule}` for {}: {message}", .file.display(), .dir.display())]
+    Rule {
+        rule: String,
+        file: PathBuf,
+        dir: PathBuf,
+        message: String,
+    },
+    #[error("`{name}` is made by both {first} and {second}")]
+    InstanceClash {
+        name: String,
+        first: String,
+        second: String,
+    },
+    #[error(
         "{}: env name `{name}` is reserved for the compose project of shared services",
         .file.display()
     )]
@@ -141,9 +183,9 @@ pub enum ConfigError {
         second: String,
         second_file: PathBuf,
     },
-    #[error("env `{env}`: applies pattern `{pattern}` is not a valid glob: {source}")]
+    #[error("{owner}: applies pattern `{pattern}` is not a valid glob: {source}")]
     BadGlob {
-        env: String,
+        owner: String,
         pattern: String,
         source: globset::Error,
     },
@@ -155,6 +197,8 @@ pub enum ConfigError {
         process: Option<String>,
         runner: String,
     },
+    #[error("env `{env}`: requires `{name}`, but requiring a rule is not supported")]
+    RequiresRule { env: String, name: String },
     #[error("env `{env}`: requires `{name}`, which is neither a service nor an env")]
     UnknownRequire { env: String, name: String },
     #[error(

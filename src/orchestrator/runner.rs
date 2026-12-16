@@ -1,5 +1,4 @@
 use mlua::{LuaSerdeExt, Table};
-use std::path::Path;
 
 use crate::app::App;
 use crate::config::{EnvDef, ProcessDef};
@@ -42,9 +41,8 @@ pub fn plugin_context(
     if let Some(env) = env {
         table.set("env", env).map_err(lua_error(plugin))?;
         if let Some(def) = app.config.envs.get(env) {
-            let base = def.origin.parent().unwrap_or(Path::new("."));
             table
-                .set("base_dir", base.display().to_string())
+                .set("base_dir", def.base_dir.display().to_string())
                 .map_err(lua_error(plugin))?;
             if let Some(settings) = def.plugin_settings.get(plugin) {
                 table

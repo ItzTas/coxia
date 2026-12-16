@@ -71,7 +71,7 @@ A configuration file only declares things. While it loads, `coxia.exec`, `coxia.
 
 ## Configuration reference
 
-A file can contain the calls below. Names must be unique across all loaded files, and an env and a service cannot share one.
+A file can contain the calls below. Names must be unique across all loaded files, and no two of an env, a rule and a service can share one.
 
 ### env
 
@@ -97,7 +97,7 @@ Process keys:
 
 | Key | Meaning |
 | --- | --- |
-| `path` | Working directory. Required. Relative paths resolve against the directory of the file that declares the env. `~` is expanded. |
+| `path` | Working directory. Required. Relative paths resolve against the directory of the file that declares the env, or, for a rule's instance, against the matched directory. `~` is expanded. |
 | `run` | Shell command. Required. |
 | `runner` | Runner for this process. Order of precedence: process, env, `settings`, then `background`. |
 | `vars` | Environment variables, as a table or a function. These override the env's `vars`. |
@@ -116,6 +116,26 @@ A `vars` function receives one table. It holds the exports of each required serv
 `logs` keys: `default` is the list of names `coxia logs` shows when you name none. `views` maps a view name to a list of process names, so `coxia logs backend` can expand to several. `hide` maps a process name to a list of substrings, and lines containing one are dropped.
 
 A contribution `{ use = "other-env" }` makes this env use the service as configured by another env's contribution instead of declaring its own. The other env must be running already.
+
+### rule
+
+```lua
+rule "kc-theme" {
+  applies = { "~/code/*-keycloak" },
+  env = function(m)
+    return {
+      requires = { "keycloak" },
+      processes = { theme = { path = ".", run = "npm run watch" } },
+    }
+  end,
+}
+```
+
+A rule makes an env, called an instance, for the directory you run Coxia in. When the current directory or one of its parents matches `applies`, Coxia takes the nearest matching directory and calls `env(m)` with `m = { dir = "<that directory, absolute and canonical>", name = "<its last path component>" }`. The table it returns is checked like the body of `env "..." { ... }`, except that it cannot set `applies`. Relative paths in it, such as a process `path`, resolve against `m.dir`.
+
+The instance is named `<rule>:<slug>`. The slug is `m.name` in lowercase, with every character outside `[a-z0-9._-]` replaced by `-`, and an `x` in front when it does not start with a letter or digit. From `~/code/shop-keycloak/src`, the rule above makes `kc-theme:shop-keycloak`. An instance works like any env with `up`, `down`, `status`, `logs`, `reset` and snapshots, and it applies anywhere inside its directory. When the current directory matches both envs and rules, all of them are candidates for the prompt described under Commands.
+
+Rule names match `[a-z0-9][a-z0-9._-]*` (no `:`). `env(m)` runs while the configuration loads, so it can only declare, as at the top of a file. An error in it is a configuration error (exit 2) that names the rule, its file and the matched directory. An instance name that equals a declared env, or maps to the same compose project and tmux session as one, is a configuration error. `requires` cannot name a rule or an instance.
 
 ### service
 
@@ -149,7 +169,7 @@ format "name" {
 }
 ```
 
-Selected with `coxia list --format name`. `envs` is a list of `{ name, groups, running, here, live }`. `live` is true when a host process of the env is alive, or when the env has state and runs only containers.
+Selected with `coxia list --format name`. `envs` is a list of `{ name, groups, running, here, rule, live }`. `rule` is the name of the rule an instance comes from, `nil` for other envs. `live` is true when a host process of the env is alive, or when the env has state and runs only containers.
 
 ### command
 
@@ -188,7 +208,7 @@ Read-only commands (`list`, `status`, `logs`, `exclude`, plugin commands) and `d
 
 Every command accepts `-h`/`--help`. `coxia --version` prints the version. `coxia` with no arguments prints the help and exits with code 2.
 
-Commands that take an `ENV` pick the env this way when you omit it: the envs whose `applies` match the current directory. One match is used. Several matches open a numbered prompt when stdin is a terminal, and otherwise fail with the candidates listed. No match fails.
+Commands that take an `ENV` pick the env this way when you omit it: the envs whose `applies` match the current directory, plus the instances that rules make here. One match is used. Several matches open a numbered prompt when stdin is a terminal, and otherwise fail with the candidates listed. No match fails.
 
 | Command | What it does |
 | --- | --- |
@@ -201,7 +221,7 @@ Commands that take an `ENV` pick the env this way when you omit it: the envs who
 | `coxia snapshot rm NAME [--env ENV] [--json]` | Deletes a snapshot without asking. A name that does not exist exits 2. |
 | `coxia status [ENV] [--json]` | Shows each process and service of every env with state, or of one env. It prints nothing when nothing has been started. |
 | `coxia logs [NAMES...] [--env ENV] [-f] [--except NAMES] [--since DURATION] [--grep TEXT] [--timestamps] [--json]` | Merges the logs of processes and containers. `NAMES` are process names, service names or views; with none, the env's `logs.default` or everything. `--except` takes one name per flag or a comma list. `--since` takes `<n>s`, `<n>m`, `<n>h` or `<n>d`; lines without a timestamp always pass. `--grep` is a plain substring. `--timestamps` adds local `HH:MM:SS.mmm`. `-f` follows. The command works after `down` or a crash. |
-| `coxia list [GROUP] [--here] [--format NAME] [--json]` | Lists env names. `--here` keeps envs that apply to the current directory. `--format` renders through a format and cannot be combined with `--json`. |
+| `coxia list [GROUP] [--here] [--format NAME] [--json]` | Lists env names. An instance is followed by `  (rule <name>)`. `--here` keeps envs that apply to the current directory. `--format` renders through a format and cannot be combined with `--json`. |
 | `coxia plugins [--json]` | Lists loaded plugins and what each provides. |
 | `coxia exclude [--json]` | Adds `.coxia.lua` and the env files of this repository's processes to its `.git/info/exclude`, and prints what it added. Exits 2 outside a git repository. |
 | `coxia allow [PATH] [--json]` | Trusts a `.coxia.lua` (default: the nearest one above the current directory). Exits 2 when the file does not exist. |

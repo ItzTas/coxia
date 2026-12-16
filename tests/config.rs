@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use coxia::config::{Declarations, ReadyKind, Vars, build_config, evaluate_file};
+use coxia::config::{Declarations, ReadyKind, SeedSource, Vars, build_config, evaluate_file};
 use coxia::lua::new_runtime;
 use coxia::paths::Paths;
 use coxia::plugins::load_plugins;
@@ -107,7 +107,7 @@ async fn parse(code: &str) -> (coxia::config::Config, Paths, tempfile::TempDir) 
     std::fs::write(&file, code).unwrap();
     let sink = Declarations::new();
     evaluate_file(&lua, &file, &sink).await.unwrap();
-    let config = build_config(sink, &registry, &paths).unwrap();
+    let config = build_config(sink, &registry, &paths, &SeedSource::default()).unwrap();
     (config, paths, dir)
 }
 

@@ -9,9 +9,12 @@ use super::constants::{
     HOOK_EVENTS, SHARED_SLUG, USE_KEY,
 };
 use super::dsl::{Declarations, RawDecl};
+use super::rules::{
+    collect_seeds, describe, instance_decl, instance_name, parse_rules, rule_failure,
+};
 use super::types::{
-    Config, ConfigError, EnvDef, LogsDef, ProcessDef, ReadyCheck, ReadyKind, ServiceDef, Settings,
-    Vars,
+    Config, ConfigError, EnvDef, LogsDef, ProcessDef, ReadyCheck, ReadyKind, RuleDef, RuleOrigin,
+    SeedSource, ServiceDef, Settings, Vars,
 };
 use crate::paths::Paths;
 use crate::plugins::{CommandImpl, FormatImpl, HookImpl, PluginError, PluginRegistry};
@@ -22,6 +25,7 @@ struct Ctx<'a> {
     paths: &'a Paths,
     services: &'a BTreeMap<String, ServiceDef>,
     env_names: &'a BTreeSet<String>,
+    rules: &'a BTreeMap<String, RuleDef>,
 }
 
 fn bad(err: mlua::Error) -> SchemaError {
@@ -40,7 +44,7 @@ fn child(path: &str, key: &str) -> String {
     format!("{path}.{key}")
 }
 
-fn sch<T>(file: &Path, result: Result<T, SchemaError>) -> Result<T, ConfigError> {
+pub(super) fn sch<T>(file: &Path, result: Result<T, SchemaError>) -> Result<T, ConfigError> {
     result.map_err(|source| ConfigError::Schema {
         file: file.to_path_buf(),
         source,
@@ -83,7 +87,11 @@ fn read_list(table: &Table, path: &str) -> Result<Vec<String>, SchemaError> {
         .map_err(bad)
 }
 
-fn list_field(fields: &mut Fields, key: &str, path: &str) -> Result<Vec<String>, SchemaError> {
+pub(super) fn list_field(
+    fields: &mut Fields,
+    key: &str,
+    path: &str,
+) -> Result<Vec<String>, SchemaError> {
     match fields.opt::<Table>(key)? {
         Some(table) => read_list(&table, &child(path, key)),
         None => Ok(Vec::new()),
@@ -181,7 +189,26 @@ fn origin_dir(origin: &Path) -> &Path {
     origin.parent().unwrap_or(Path::new("."))
 }
 
-fn valid_env_name(name: &str) -> bool {
+pub(super) fn applies_patterns(
+    paths: &Paths,
+    owner: &str,
+    patterns: &[String],
+) -> Result<Vec<String>, ConfigError> {
+    patterns
+        .iter()
+        .map(|pattern| {
+            let expanded = paths.expand_home(pattern).to_string_lossy().into_owned();
+            build_glob(&expanded).map_err(|source| ConfigError::BadGlob {
+                owner: owner.to_string(),
+                pattern: pattern.clone(),
+                source,
+            })?;
+            Ok(expanded)
+        })
+        .collect()
+}
+
+pub(super) fn valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -194,9 +221,9 @@ pub fn env_slug(name: &str) -> String {
     name.replace([':', '.'], "-")
 }
 
-fn check_env_slugs(envs: &BTreeMap<&str, &RawDecl>) -> Result<(), ConfigError> {
+fn check_env_slugs<'a>(envs: impl Iterator<Item = &'a RawDecl>) -> Result<(), ConfigError> {
     let mut seen: BTreeMap<String, &RawDecl> = BTreeMap::new();
-    for decl in envs.values() {
+    for decl in envs {
         let mapped = env_slug(&decl.name);
         if mapped == SHARED_SLUG {
             return Err(ConfigError::ReservedEnvName {
@@ -216,7 +243,7 @@ fn check_env_slugs(envs: &BTreeMap<&str, &RawDecl>) -> Result<(), ConfigError> {
     Ok(())
 }
 
-fn index<'a>(
+pub(super) fn index<'a>(
     what: &str,
     items: &'a [RawDecl],
 ) -> Result<BTreeMap<&'a str, &'a RawDecl>, ConfigError> {
@@ -333,6 +360,7 @@ fn build_process(
     ctx: &Ctx,
     env: &str,
     origin: &Path,
+    base_dir: &Path,
     name: &str,
     table: Table,
 ) -> Result<ProcessDef, ConfigError> {
@@ -351,7 +379,7 @@ fn build_process(
     if let Some(runner) = &runner {
         check_runner(ctx, env, Some(name), runner)?;
     }
-    let dir = resolve(ctx.paths, origin_dir(origin), &dir);
+    let dir = resolve(ctx.paths, base_dir, &dir);
     let ready = ready
         .map(|ready| build_ready(origin, ready, &child(&path, "ready")))
         .transpose()?;
@@ -381,6 +409,7 @@ fn build_processes(
     ctx: &Ctx,
     env: &str,
     origin: &Path,
+    base_dir: &Path,
     table: Table,
 ) -> Result<BTreeMap<String, ProcessDef>, ConfigError> {
     let path = format!("env[{env}].processes");
@@ -392,7 +421,7 @@ fn build_processes(
             let source = wrong_type(&child(&path, &name), "table", value.type_name());
             return sch(origin, Err(source));
         };
-        let process_def = build_process(ctx, env, origin, &name, process)?;
+        let process_def = build_process(ctx, env, origin, base_dir, &name, process)?;
         found.insert(name, process_def);
     }
     Ok(found)
@@ -478,8 +507,12 @@ fn build_plugin_settings(schema: &Schema, value: Value, path: &str) -> Result<Ta
     }
 }
 
-fn accepted_keys(ctx: &Ctx, requires: &[String]) -> Vec<String> {
-    let mut accepted: BTreeSet<String> = ENV_KEYS.iter().map(|key| key.to_string()).collect();
+fn accepted_keys(ctx: &Ctx, requires: &[String], from_rule: bool) -> Vec<String> {
+    let mut accepted: BTreeSet<String> = ENV_KEYS
+        .iter()
+        .filter(|key| !(from_rule && **key == "applies"))
+        .map(|key| key.to_string())
+        .collect();
     accepted.extend(
         requires
             .iter()
@@ -495,6 +528,7 @@ fn read_extras(
     raw: &RawDecl,
     requires: &[String],
     path: &str,
+    from_rule: bool,
 ) -> Result<Extras, ConfigError> {
     let file = &raw.origin;
     let mut extras = Extras::default();
@@ -525,7 +559,7 @@ fn read_extras(
         let source = SchemaError::UnknownKey {
             path: path.to_string(),
             key,
-            accepted: accepted_keys(ctx, requires),
+            accepted: accepted_keys(ctx, requires, from_rule),
         };
         return sch(file, Err(source));
     }
@@ -598,7 +632,34 @@ fn apply_checks(
     Ok(())
 }
 
-fn build_env(ctx: &Ctx, raw: &RawDecl) -> Result<EnvDef, ConfigError> {
+fn check_requires(ctx: &Ctx, env: &str, requires: &[String]) -> Result<(), ConfigError> {
+    for required in requires {
+        let rule = required
+            .split_once(':')
+            .map_or(required.as_str(), |(rule, _)| rule);
+        if ctx.rules.contains_key(rule) {
+            return Err(ConfigError::RequiresRule {
+                env: env.to_string(),
+                name: required.clone(),
+            });
+        }
+        if ctx.services.contains_key(required) || ctx.env_names.contains(required) {
+            continue;
+        }
+        return Err(ConfigError::UnknownRequire {
+            env: env.to_string(),
+            name: required.clone(),
+        });
+    }
+    Ok(())
+}
+
+fn build_env(
+    ctx: &Ctx,
+    raw: &RawDecl,
+    base_dir: &Path,
+    rule: Option<RuleOrigin>,
+) -> Result<EnvDef, ConfigError> {
     let file = &raw.origin;
     let name = &raw.name;
     if !valid_env_name(name) {
@@ -609,22 +670,8 @@ fn build_env(ctx: &Ctx, raw: &RawDecl) -> Result<EnvDef, ConfigError> {
     }
     let path = format!("env[{name}]");
     let mut fields = Fields::new(raw.table.clone(), &path);
-    let applies = sch(file, list_field(&mut fields, "applies", &path))?
-        .iter()
-        .map(|pattern| {
-            let expanded = ctx
-                .paths
-                .expand_home(pattern)
-                .to_string_lossy()
-                .into_owned();
-            build_glob(&expanded).map_err(|source| ConfigError::BadGlob {
-                env: name.clone(),
-                pattern: pattern.clone(),
-                source,
-            })?;
-            Ok(expanded)
-        })
-        .collect::<Result<Vec<String>, ConfigError>>()?;
+    let applies = sch(file, list_field(&mut fields, "applies", &path))?;
+    let applies = applies_patterns(ctx.paths, &format!("env `{name}`"), &applies)?;
     let groups = sch(file, list_field(&mut fields, "groups", &path))?;
     let requires = sch(file, list_field(&mut fields, "requires", &path))?;
     let runner: Option<String> = sch(file, fields.opt("runner"))?;
@@ -634,29 +681,23 @@ fn build_env(ctx: &Ctx, raw: &RawDecl) -> Result<EnvDef, ConfigError> {
     if let Some(runner) = &runner {
         check_runner(ctx, name, None, runner)?;
     }
-    for required in &requires {
-        if ctx.services.contains_key(required) || ctx.env_names.contains(required) {
-            continue;
-        }
-        return Err(ConfigError::UnknownRequire {
-            env: name.clone(),
-            name: required.clone(),
-        });
-    }
+    check_requires(ctx, name, &requires)?;
     let processes = match processes {
-        Some(table) => build_processes(ctx, name, file, table)?,
+        Some(table) => build_processes(ctx, name, file, base_dir, table)?,
         None => BTreeMap::new(),
     };
     let logs = match logs {
         Some(table) => build_logs(file, table, &child(&path, "logs"))?,
         None => LogsDef::default(),
     };
-    let extras = read_extras(ctx, raw, &requires, &path)?;
+    let extras = read_extras(ctx, raw, &requires, &path, rule.is_some())?;
     let mut processes = processes;
     apply_checks(ctx, name, file, &extras.plugin_settings, &mut processes)?;
     Ok(EnvDef {
         name: name.clone(),
         origin: file.clone(),
+        base_dir: base_dir.to_path_buf(),
+        rule,
         applies,
         groups,
         requires,
@@ -771,29 +812,106 @@ fn check_namespaces(
     Ok(())
 }
 
+fn check_rule_names(
+    rules: &BTreeMap<String, RuleDef>,
+    services: &[RawDecl],
+    envs: &[RawDecl],
+) -> Result<(), ConfigError> {
+    for rule in rules.values() {
+        let others = envs
+            .iter()
+            .map(|decl| ("env and rule", decl))
+            .chain(services.iter().map(|decl| ("service and rule", decl)));
+        for (what, decl) in others {
+            if decl.name == rule.name {
+                return Err(ConfigError::Duplicate {
+                    what: what.to_string(),
+                    name: rule.name.clone(),
+                    first: decl.origin.clone(),
+                    second: rule.origin.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Instance {
+    decl: RawDecl,
+    seed: RuleOrigin,
+}
+
+fn instance_decls(
+    rules: &BTreeMap<String, RuleDef>,
+    seeds: Vec<RuleOrigin>,
+    env_decls: &BTreeMap<&str, &RawDecl>,
+) -> Result<BTreeMap<String, Instance>, ConfigError> {
+    let mut instances: BTreeMap<String, Instance> = BTreeMap::new();
+    for seed in seeds {
+        let rule = &rules[&seed.rule];
+        let name = instance_name(&rule.name, &seed.dir);
+        let clash = |first: String| ConfigError::InstanceClash {
+            name: name.clone(),
+            first,
+            second: describe(&seed),
+        };
+        if let Some(env) = env_decls.get(name.as_str()) {
+            return Err(clash(format!("env in {}", env.origin.display())));
+        }
+        if let Some(first) = instances.get(&name) {
+            return Err(clash(describe(&first.seed)));
+        }
+        let decl = instance_decl(rule, &seed)?;
+        instances.insert(name, Instance { decl, seed });
+    }
+    Ok(instances)
+}
+
+fn strip_file(err: ConfigError, file: &Path) -> String {
+    let text = err.to_string();
+    let prefix = format!("{}: ", file.display());
+    match text.strip_prefix(&prefix) {
+        Some(rest) => rest.to_string(),
+        None => text,
+    }
+}
+
 pub fn build_config(
     decls: Declarations,
     registry: &PluginRegistry,
     paths: &Paths,
+    seeds: &SeedSource,
 ) -> Result<Config, ConfigError> {
     let raw = decls.take();
+    let rules = parse_rules(&raw, paths)?;
     let mut services = BTreeMap::new();
     for (name, decl) in index("service", &raw.services)? {
         services.insert(name.to_string(), build_service(registry, decl)?);
     }
     let env_decls = index("env", &raw.envs)?;
     check_namespaces(registry, &raw.services, &raw.envs)?;
-    check_env_slugs(&env_decls)?;
+    check_rule_names(&rules, &raw.services, &raw.envs)?;
+    let instances = instance_decls(&rules, collect_seeds(&rules, seeds, paths), &env_decls)?;
+    let instance_raws = instances.values().map(|instance| &instance.decl);
+    check_env_slugs(env_decls.values().copied().chain(instance_raws))?;
     let env_names: BTreeSet<String> = env_decls.keys().map(|name| name.to_string()).collect();
     let ctx = Ctx {
         registry,
         paths,
         services: &services,
         env_names: &env_names,
+        rules: &rules,
     };
     let mut envs = BTreeMap::new();
     for (name, decl) in env_decls {
-        envs.insert(name.to_string(), build_env(&ctx, decl)?);
+        let env = build_env(&ctx, decl, origin_dir(&decl.origin), None)?;
+        envs.insert(name.to_string(), env);
+    }
+    for (name, Instance { decl, seed }) in instances {
+        let rule = &rules[&seed.rule];
+        let env = build_env(&ctx, &decl, &seed.dir, Some(seed.clone()))
+            .map_err(|err| rule_failure(rule, &seed, strip_file(err, &rule.origin)))?;
+        envs.insert(name, env);
     }
     let mut formats = BTreeMap::new();
     for (name, decl) in index("format", &raw.formats)? {
@@ -805,6 +923,7 @@ pub fn build_config(
     }
     Ok(Config {
         envs,
+        rules,
         services,
         settings: build_settings(registry, &raw.settings)?,
         formats,
@@ -854,7 +973,11 @@ mod tests {
             }
         }
 
-        async fn build(&self, files: &[(&str, &str)]) -> Result<Config, ConfigError> {
+        async fn build_seeded(
+            &self,
+            files: &[(&str, &str)],
+            seeds: &SeedSource,
+        ) -> Result<Config, ConfigError> {
             let sink = Declarations::new();
             for (name, code) in files {
                 let path = self.dir.path().join("repo").join(name);
@@ -862,12 +985,44 @@ mod tests {
                 std::fs::write(&path, code).unwrap();
                 evaluate_file(&self.lua, &path, &sink).await?;
             }
-            build_config(sink, &self.registry, &self.paths)
+            build_config(sink, &self.registry, &self.paths, seeds)
+        }
+
+        async fn build(&self, files: &[(&str, &str)]) -> Result<Config, ConfigError> {
+            self.build_seeded(files, &SeedSource::default()).await
         }
 
         async fn build_one(&self, code: &str) -> Result<Config, ConfigError> {
             self.build(&[("init.lua", code)]).await
         }
+
+        fn root(&self) -> PathBuf {
+            self.dir.path().canonicalize().unwrap()
+        }
+
+        fn made_dir(&self, relative: &str) -> PathBuf {
+            let dir = self.root().join(relative);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        async fn build_in(&self, cwd: &Path, code: &str) -> Result<Config, ConfigError> {
+            let seeds = SeedSource {
+                cwd: cwd.to_path_buf(),
+                registered: Vec::new(),
+            };
+            self.build_seeded(&[("init.lua", code)], &seeds).await
+        }
+    }
+
+    fn theme_rule(root: &Path, body: &str) -> String {
+        format!(
+            r#"rule "kc" {{
+                applies = {{ "{}/work/*-keycloak" }},
+                env = function(m) {body} end,
+            }}"#,
+            root.display()
+        )
     }
 
     async fn failure(code: &str) -> String {
@@ -1260,7 +1415,269 @@ mod tests {
         )
         .unwrap();
         evaluate_file(&fixture.lua, &init, &sink).await.unwrap();
-        let config = build_config(sink, &fixture.registry, &fixture.paths).unwrap();
+        let config = build_config(
+            sink,
+            &fixture.registry,
+            &fixture.paths,
+            &SeedSource::default(),
+        )
+        .unwrap();
         assert_eq!(config.envs["x"].processes["p"].path, envs.join("rel"));
+    }
+
+    #[tokio::test]
+    async fn rule_builds_an_instance_for_the_nearest_matched_dir() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        let cwd = fixture.made_dir("work/My-keycloak/src/login");
+        let code = theme_rule(
+            &root,
+            r#"return { groups = { m.name }, vars = { DIR = m.dir } }"#,
+        );
+        let config = fixture.build_in(&cwd, &code).await.unwrap();
+        let matched = root.join("work/My-keycloak");
+        let env = &config.envs["kc:my-keycloak"];
+        assert_eq!(env.groups, vec!["My-keycloak".to_string()]);
+        assert!(
+            matches!(&env.vars, Vars::Table(vars) if vars["DIR"] == matched.display().to_string())
+        );
+        assert_eq!(env.origin, root.join("repo/init.lua"));
+        assert_eq!(env.base_dir, matched);
+        assert_eq!(
+            env.rule,
+            Some(RuleOrigin {
+                rule: "kc".into(),
+                dir: matched
+            })
+        );
+        assert!(config.rules.contains_key("kc"));
+    }
+
+    #[tokio::test]
+    async fn rule_builds_nothing_outside_its_applies() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        let code = theme_rule(&root, "return {}");
+        let config = fixture.build_in(&root, &code).await.unwrap();
+        assert!(config.envs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn registered_instances_of_declared_rules_are_built() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        let dir = fixture.made_dir("elsewhere/b-keycloak");
+        let code = theme_rule(&root, "return {}");
+        let seeds = SeedSource {
+            cwd: root.clone(),
+            registered: vec![
+                RuleOrigin {
+                    rule: "kc".into(),
+                    dir: dir.clone(),
+                },
+                RuleOrigin {
+                    rule: "gone".into(),
+                    dir,
+                },
+            ],
+        };
+        let config = fixture
+            .build_seeded(&[("init.lua", &code)], &seeds)
+            .await
+            .unwrap();
+        let names: Vec<&String> = config.envs.keys().collect();
+        assert_eq!(names, vec!["kc:b-keycloak"]);
+    }
+
+    #[tokio::test]
+    async fn rule_env_cannot_set_applies() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        let cwd = fixture.made_dir("work/a-keycloak");
+        let code = theme_rule(&root, r#"return { applies = { "/x" } }"#);
+        let err = fixture.build_in(&cwd, &code).await.unwrap_err();
+        assert!(matches!(err, ConfigError::Rule { .. }), "{err}");
+        let text = err.to_string();
+        assert!(text.contains("`applies`"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn rule_env_error_names_rule_file_and_dir() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        let cwd = fixture.made_dir("work/a-keycloak");
+        let code = theme_rule(&root, r#"error("boom")"#);
+        let err = fixture.build_in(&cwd, &code).await.unwrap_err();
+        assert!(matches!(err, ConfigError::Rule { .. }), "{err}");
+        let text = err.to_string();
+        assert!(text.contains("rule `kc`"), "{text}");
+        assert!(text.contains("repo/init.lua"), "{text}");
+        assert!(text.contains(&cwd.display().to_string()), "{text}");
+        assert!(text.contains("boom"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn rule_env_can_only_declare() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        let cwd = fixture.made_dir("work/a-keycloak");
+        let code = theme_rule(&root, r#"coxia.exec({ "true" }) return {}"#);
+        let text = fixture.build_in(&cwd, &code).await.unwrap_err().to_string();
+        assert!(
+            text.contains("isn't available while the configuration or a plugin is loading"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rule_env_must_return_a_table() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        let cwd = fixture.made_dir("work/a-keycloak");
+        let code = theme_rule(&root, r#"return "nope""#);
+        let err = fixture.build_in(&cwd, &code).await.unwrap_err();
+        assert!(matches!(err, ConfigError::Rule { .. }), "{err}");
+        assert!(err.to_string().contains("must return a table"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn rule_env_is_checked_like_an_env_body() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        let cwd = fixture.made_dir("work/a-keycloak");
+        let code = theme_rule(&root, r#"return { proceses = {} }"#);
+        let err = fixture.build_in(&cwd, &code).await.unwrap_err();
+        assert!(matches!(err, ConfigError::Rule { .. }), "{err}");
+        let text = err.to_string();
+        assert!(text.contains("unknown key `proceses`"), "{text}");
+        let accepted = text.split("accepted: ").nth(1).unwrap();
+        assert!(accepted.starts_with("groups, logs, processes"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn requires_a_rule_is_rejected() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        for required in ["kc", "kc:a-keycloak"] {
+            let code = format!(
+                r#"{} env "x" {{ requires = {{ "{required}" }} }}"#,
+                theme_rule(&root, "return {}")
+            );
+            let err = fixture.build_one(&code).await.unwrap_err();
+            assert!(matches!(err, ConfigError::RequiresRule { .. }), "{err}");
+            let text = err.to_string();
+            assert!(text.contains(&format!("`{required}`")), "{text}");
+            assert!(text.contains("requiring a rule is not supported"), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn relative_process_path_resolves_against_the_matched_dir() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        let cwd = fixture.made_dir("work/a-keycloak/src");
+        let code = theme_rule(
+            &root,
+            r#"return { processes = {
+                p = { path = ".", run = "r", env_file = ".env" },
+                q = { path = "sub", run = "r" },
+            } }"#,
+        );
+        let config = fixture.build_in(&cwd, &code).await.unwrap();
+        let matched = root.join("work/a-keycloak");
+        let processes = &config.envs["kc:a-keycloak"].processes;
+        assert_eq!(processes["p"].path, matched.join("."));
+        assert_eq!(processes["p"].env_files, vec![matched.join("./.env")]);
+        assert_eq!(processes["q"].path, matched.join("sub"));
+    }
+
+    #[tokio::test]
+    async fn rule_names_are_env_names_without_colons() {
+        let fixture = Fixture::new().await;
+        for name in ["k:c", "Kc", ""] {
+            let code = format!(r#"rule "{name}" {{ applies = {{}}, env = function() end }}"#);
+            let err = fixture.build_one(&code).await.unwrap_err();
+            assert!(matches!(err, ConfigError::BadRuleName { .. }), "{err}");
+            assert!(err.to_string().contains(&format!("`{name}`")), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rule_takes_applies_and_env_only() {
+        let text =
+            failure(r#"rule "kc" { applies = {}, env = function() end, groups = {} }"#).await;
+        assert!(text.contains("unknown key `groups`"), "{text}");
+        let text = failure(r#"rule "kc" { applies = {} }"#).await;
+        assert!(text.contains("env"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn rule_and_env_share_no_name() {
+        let text = failure(r#"rule "x" { applies = {}, env = function() end } env "x" {}"#).await;
+        assert!(text.contains("env and rule `x`"), "{text}");
+        let text = failure(
+            r#"rule "x" { applies = {}, env = function() end }
+            rule "x" { applies = {}, env = function() end }"#,
+        )
+        .await;
+        assert!(text.contains("rule `x`"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn instance_named_like_an_env_is_rejected_naming_both() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        let cwd = fixture.made_dir("work/a-keycloak");
+        let code = format!(
+            r#"{} env "kc:a-keycloak" {{}}"#,
+            theme_rule(&root, "return {}")
+        );
+        let err = fixture.build_in(&cwd, &code).await.unwrap_err();
+        assert!(matches!(err, ConfigError::InstanceClash { .. }), "{err}");
+        let text = err.to_string();
+        assert!(text.contains("`kc:a-keycloak`"), "{text}");
+        assert!(text.contains("repo/init.lua"), "{text}");
+        assert!(text.contains(&cwd.display().to_string()), "{text}");
+    }
+
+    #[tokio::test]
+    async fn two_dirs_making_one_instance_name_are_rejected_naming_both() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        let here = fixture.made_dir("work/a-keycloak");
+        let other = fixture.made_dir("work/A-Keycloak");
+        let seeds = SeedSource {
+            cwd: here.clone(),
+            registered: vec![RuleOrigin {
+                rule: "kc".into(),
+                dir: other.clone(),
+            }],
+        };
+        let code = theme_rule(&root, "return {}");
+        let err = fixture
+            .build_seeded(&[("init.lua", &code)], &seeds)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::InstanceClash { .. }), "{err}");
+        let text = err.to_string();
+        assert!(text.contains(&here.display().to_string()), "{text}");
+        assert!(text.contains(&other.display().to_string()), "{text}");
+    }
+
+    #[tokio::test]
+    async fn instance_mapping_to_an_env_name_is_rejected() {
+        let fixture = Fixture::new().await;
+        let root = fixture.root();
+        let cwd = fixture.made_dir("work/a-keycloak");
+        let code = format!(
+            r#"{} env "kc-a-keycloak" {{}}"#,
+            theme_rule(&root, "return {}")
+        );
+        let err = fixture.build_in(&cwd, &code).await.unwrap_err();
+        assert!(matches!(err, ConfigError::EnvNameClash { .. }), "{err}");
+        assert!(
+            err.to_string().contains("both map to `kc-a-keycloak`"),
+            "{err}"
+        );
     }
 }

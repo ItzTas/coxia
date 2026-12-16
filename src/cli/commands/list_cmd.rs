@@ -29,6 +29,7 @@ struct ListEntry {
     groups: Vec<String>,
     running: bool,
     here: bool,
+    rule: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     live: Option<bool>,
 }
@@ -60,6 +61,7 @@ fn entry(store: &StateStore, env: &EnvDef, here: bool) -> Result<ListEntry, Erro
         groups: env.groups.clone(),
         running,
         here,
+        rule: env.rule.as_ref().map(|origin| origin.rule.clone()),
         live: None,
     })
 }
@@ -150,7 +152,10 @@ pub async fn list_cmd(_app_args: &AppArgs, args: ListArgs) -> Result<(), Error> 
         return Ok(());
     }
     for entry in &entries {
-        println!("{}", entry.name);
+        match &entry.rule {
+            Some(rule) => println!("{}  (rule {rule})", entry.name),
+            None => println!("{}", entry.name),
+        }
     }
     Ok(())
 }

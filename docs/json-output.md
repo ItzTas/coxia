@@ -173,12 +173,13 @@ The `coxia up` document, plus `snapshot` (the name), `restored` (the services wh
 {
   "version": 1,
   "envs": [
-    { "name": "shop-web", "groups": ["shop"], "running": false, "here": true }
+    { "name": "shop-web", "groups": ["shop"], "running": false, "here": true, "rule": null },
+    { "name": "kc-theme:shop-keycloak", "groups": [], "running": true, "here": true, "rule": "kc-theme" }
   ]
 }
 ```
 
-`running` is true when the env has any node that is not stopped in its state file. `here` is true when the env's `applies` patterns match the current directory. With `--json` there is no `live` field; it appears only in the entries a `--format` function receives.
+`running` is true when the env has any node that is not stopped in its state file. `here` is true when the env's `applies` patterns match the current directory, or, for an instance, when the current directory is inside its matched directory. `rule` is the name of the rule an instance comes from and `null` for other envs. With `--json` there is no `live` field; it appears only in the entries a `--format` function receives.
 
 ## coxia plugins
 

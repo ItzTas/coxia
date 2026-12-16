@@ -49,7 +49,7 @@ return coxia.plugin {
 | `env_settings` | A schema (see below) for a key that envs can set under the plugin's name. |
 | `check` | `function(settings, env)`, see below. |
 
-A command's `run(args, ctx)` receives the words after the command name and a context table. A format's `render(envs)` receives a list of `{ name, groups, running, here, live }` and returns a string. A hook receives `(env, ctx)` where `env` is `{ name, processes = { <name> = { path, runner } }, settings = { <plugin> = table } }`. Hooks run for every env that `up` brings up and every env that `down` stops. For `after_down`, `env` is the table `up` recorded, so the hook still runs when the config changed or does not load. See the README for ordering and failure rules.
+A command's `run(args, ctx)` receives the words after the command name and a context table. A format's `render(envs)` receives a list of `{ name, groups, running, here, rule, live }` and returns a string. A hook receives `(env, ctx)` where `env` is `{ name, processes = { <name> = { path, runner } }, settings = { <plugin> = table } }`. Hooks run for every env that `up` brings up and every env that `down` stops. For `after_down`, `env` is the table `up` recorded, so the hook still runs when the config changed or does not load. See the README for ordering and failure rules.
 
 ### The context table
 
@@ -62,7 +62,7 @@ Coxia passes a `ctx` table to the functions it calls on a plugin:
 | `state_dir` | Coxia's state directory. |
 | `store` | A private key-value store for this plugin, kept in `plugins/<name>.json` in the state directory. `store:get(key)` returns the value or `nil`. `store:set(key, value)` saves any JSON-compatible value. |
 | `env` | The env name, when one applies. |
-| `base_dir` | The directory of the file that declares the env. Relative seed or template paths resolve against it. |
+| `base_dir` | The directory of the file that declares the env, or the matched directory for a rule's instance. Relative seed or template paths resolve against it. |
 | `settings` | The env's settings table for this plugin, when the env sets one. |
 | `snapshot_dir` | Only in a kind's `snapshot` and `restore`: the absolute path of the folder that holds this service's part of the snapshot. `coxia.fs` and the `stdout_file`/`stdin_file` options of `coxia.compose.exec` accept paths inside it. During `snapshot` it is a temporary folder that Coxia renames once every service is saved, so do not put absolute paths to it in the table `snapshot` returns. |
 

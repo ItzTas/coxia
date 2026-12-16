@@ -25,6 +25,7 @@ pub struct RawHook {
 pub struct Raw {
     pub current: PathBuf,
     pub envs: Vec<RawDecl>,
+    pub rules: Vec<RawDecl>,
     pub services: Vec<RawDecl>,
     pub formats: Vec<RawDecl>,
     pub commands: Vec<RawDecl>,
@@ -102,6 +103,7 @@ fn hook_declarer(lua: &Lua, sink: &Declarations) -> mlua::Result<Function> {
 fn install_globals(lua: &Lua, sink: &Declarations) -> mlua::Result<()> {
     let globals = lua.globals();
     globals.set("env", named_declarer(lua, sink, |raw| &mut raw.envs)?)?;
+    globals.set("rule", named_declarer(lua, sink, |raw| &mut raw.rules)?)?;
     globals.set(
         "service",
         named_declarer(lua, sink, |raw| &mut raw.services)?,
