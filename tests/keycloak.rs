@@ -146,7 +146,11 @@ impl Stack {
     }
 
     fn login_page(&self, realm: &str) -> String {
-        let base = format!("{}/realms/{realm}", self.url());
+        self.login_page_on(&self.url(), realm)
+    }
+
+    fn login_page_on(&self, server: &str, realm: &str) -> String {
+        let base = format!("{server}/realms/{realm}");
         let mut url = reqwest::Url::parse(&format!("{base}/protocol/openid-connect/auth")).unwrap();
         url.query_pairs_mut().extend_pairs([
             ("client_id", "account-console"),
@@ -1005,10 +1009,64 @@ fn build_failure_shows_output() {
     stack.write_theme_jar("theme.jar", "COXIA-MARKER-1");
     stack.config(&stack.env_block(
         "a",
-        r#"realm = "t", themes = { { jar = "theme.jar", build = "echo boom >&2; exit 3" } }"#,
+        r#"realm = "t", themes = { { jar = "theme.jar", build = "echo boom >&2; echo after-boom; exit 3" } }"#,
     ));
     let out = stack.up("a");
 
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(stderr(&out).contains("boom"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("boom\nafter-boom"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+#[ignore]
+fn same_theme_name_in_two_jars_of_one_env_is_refused() {
+    let stack = Stack::new(&["a"]);
+    stack.write_theme_jar("a.jar", "COXIA-MARKER-A");
+    stack.write_theme_jar("b.jar", "COXIA-MARKER-B");
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", themes = { { jar = "a.jar" }, { jar = "b.jar" } }"#,
+    ));
+    let out = stack.up("a");
+
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let text = stderr(&out);
+    let dir = stack.config_dir();
+    for needle in [
+        "theme coxtest".to_string(),
+        dir.join("a.jar").display().to_string(),
+        dir.join("b.jar").display().to_string(),
+    ] {
+        assert!(text.contains(&needle), "{needle}: {text}");
+    }
+}
+
+#[test]
+#[ignore]
+fn same_theme_name_on_another_keycloak_service_does_not_conflict() {
+    let stack = Stack::new(&["a", "b"]);
+    let (port, management_port) = free_ports();
+    stack.write_theme_jar("a.jar", "COXIA-MARKER-A");
+    stack.write_theme_jar("b.jar", "COXIA-MARKER-B");
+    let a = stack.env_block("a", r#"realm = "ta", themes = { { jar = "a.jar" } }"#);
+    let b = stack
+        .env_block("b", r#"realm = "tb", themes = { { jar = "b.jar" } }"#)
+        .replace(r#"requires = { "kc" }"#, r#"requires = { "kc2" }"#)
+        .replace("  kc = {", "  kc2 = {")
+        .replace("s.kc.", "s.kc2.");
+    stack.shared_config(&format!(
+        r#"service "kc2" {{ kind = "keycloak", shared = true, port = {port}, management_port = {management_port} }}
+{a}
+{b}"#
+    ));
+    stack.up_ok("a");
+    stack.up_ok("b");
+
+    let page = stack.login_page_on(&format!("http://localhost:{port}"), "tb");
+    assert!(page.contains("COXIA-MARKER-B"), "{page}");
+    assert!(stack.login_page("ta").contains("COXIA-MARKER-A"));
 }

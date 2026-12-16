@@ -22,11 +22,11 @@ end
 
 local function build(entry, index, ctx)
   local cwd = entry.cwd and resolve(ctx.base_dir, entry.cwd) or ctx.base_dir
-  local result = coxia.exec({ "sh", "-c", entry.build }, { cwd = cwd })
+  local result = coxia.exec({ "sh", "-c", "exec 2>&1\n" .. entry.build }, { cwd = cwd })
   if result.code == 0 then
     return
   end
-  local output = last_lines(result.stdout .. "\n" .. result.stderr, OUTPUT_LINES)
+  local output = last_lines(result.stdout, OUTPUT_LINES)
   error(
     "keycloak: themes[" .. index .. "].build `" .. entry.build .. "` exited with code " .. result.code .. ":\n" .. output,
     0
@@ -56,7 +56,7 @@ local function themes_in(jar)
 end
 
 local function owner_key(svc, name)
-  return "theme:" .. svc.project .. ":" .. name
+  return "theme:" .. svc.project .. ":" .. svc.name .. ":" .. name
 end
 
 local function check_owner(svc, ctx, name, jar, running)
@@ -84,7 +84,7 @@ local function in_container(svc, ctx, argv)
 end
 
 local function copy_in(svc, ctx, name, jar)
-  local dir = ctx.state_dir .. HOST_DIR .. svc.project .. "/" .. name
+  local dir = ctx.state_dir .. HOST_DIR .. svc.project .. "/" .. svc.name .. "/" .. name
   local cleared = coxia.exec({ "rm", "-rf", dir })
   if cleared.code ~= 0 then
     error("keycloak: cannot clear " .. dir .. ": " .. cleared.stderr, 0)
@@ -111,12 +111,17 @@ function M.install(svc, c, ctx)
     return installed
   end
   local planned = {}
+  local sources = {}
   for index, entry in ipairs(c.themes) do
     if entry.build then
       build(entry, index, ctx)
     end
     local jar = resolve(ctx.base_dir, entry.jar)
     for name, types in pairs(themes_in(jar)) do
+      if sources[name] then
+        error("keycloak: theme " .. name .. " is in both " .. sources[name] .. " and " .. jar .. "; keep it in one jar", 0)
+      end
+      sources[name] = jar
       planned[#planned + 1] = { name = name, jar = jar }
       installed[name] = types
     end

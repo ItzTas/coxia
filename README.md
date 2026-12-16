@@ -331,7 +331,7 @@ Contribution keys (exactly one of `realm` or `use`):
 
 Exports: `url`, `realm`, `issuer_uri`, `admin_url`. The `up` summary lists the declared users with their passwords. When `themes` is set, it also prints `login: <url>/realms/<realm>/account`, a page that shows the realm's login.
 
-Themes: on every `up`, `apply` first runs each entry's `build` with `sh -c` in `cwd`. `cwd` defaults to the env's base directory, which for a rule instance is the matched directory. If `build` exits non-zero, `up` fails and shows the last 20 lines of its output. Then the plugin reads the jar and copies each `theme/<name>/` folder in it into the Keycloak container as `/opt/keycloak/themes/<name>`, replacing the old copy. A relative `jar` or `cwd` resolves against the base directory. Keycloak in `start-dev` does not cache themes, so a changed theme shows up without a restart.
+Themes: on every `up`, `apply` first runs each entry's `build` with `sh -c` in `cwd`. `cwd` defaults to the env's base directory, which for a rule instance is the matched directory. If `build` exits non-zero, `up` fails and shows the last 20 lines of its output, stdout and stderr together in the order they were printed. Then the plugin reads the jar and copies each `theme/<name>/` folder in it into the Keycloak container as `/opt/keycloak/themes/<name>`, replacing the old copy. A relative `jar` or `cwd` resolves against the base directory. A `jar` outside the folders Coxia may touch (the config directory, the state directory, every process `path` and every env's base directory) is refused. A theme name found in two jars of the same env is an error naming both jars. Keycloak in `start-dev` does not cache themes, so a changed theme shows up without a restart.
 
 If `login_theme` is not set and the jars hold exactly one theme with a `login` type, that theme becomes the realm's login theme. If they hold several, `up` fails and lists them. `login_theme`, `account_theme` and `email_theme` are applied on every `up`. A theme name Keycloak does not have fails `up` before the realm changes.
 
@@ -340,7 +340,7 @@ A theme stays installed after `down`. The plugin records which env last installe
 One rule covers a set of Keycloakify theme repositories:
 
 ```lua
-local dv = "~/Workspace/github.com/ItzTas/digitalventura"
+local dv = "~/code/themes"
 
 rule "kc-theme" {
   applies = { dv .. "/*-keycloak", dv .. "/*-keycloak-theme" },
