@@ -15,7 +15,7 @@ use crate::lua::{Phase, set_phase};
 use crate::plugins::PluginError;
 use crate::state::{EnvSnapshot, EnvState, StateStore};
 
-use super::data::UpOptions;
+use super::data::{UpOptions, clear_for_data};
 use super::hooks::{HookEvent, env_snapshot, run_after_hooks, run_hooks};
 use super::nodes::Run;
 use super::runner::Runners;
@@ -187,6 +187,9 @@ pub async fn up(app: &App, env: &str, options: &UpOptions) -> Result<UpReport, U
         true => Some(store.lock_shared()?),
         false => None,
     };
+    if let Some(services) = options.data.services() {
+        clear_for_data(app, &store, env, services).await?;
+    }
     let mut interrupt = signal(SignalKind::interrupt()).map_err(UpError::Signal)?;
     let brought = brought_up(app, &store, &graph, env).await?;
     for name in &brought {

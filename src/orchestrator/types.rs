@@ -127,6 +127,8 @@ pub enum UpError {
     #[error(transparent)]
     Graph(Box<GraphError>),
     #[error(transparent)]
+    Data(Box<DownError>),
+    #[error(transparent)]
     State(#[from] StateError),
     #[error(transparent)]
     Plugin(#[from] PluginError),
@@ -149,6 +151,12 @@ pub enum UpError {
 impl From<GraphError> for UpError {
     fn from(err: GraphError) -> UpError {
         UpError::Graph(Box::new(err))
+    }
+}
+
+impl From<DownError> for UpError {
+    fn from(err: DownError) -> UpError {
+        UpError::Data(Box::new(err))
     }
 }
 

@@ -1,7 +1,8 @@
 mod common;
 
 use std::path::PathBuf;
-use std::process::Output;
+use std::process::{Output, Stdio};
+use std::time::Duration;
 
 use common::{Sandbox, stop_host_processes};
 use coxia::lua::proc::{ProcHandle, alive};
@@ -232,6 +233,52 @@ fn reset_refuses_while_an_env_requiring_it_runs() {
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains('b'), "{}", stderr(&out));
     assert!(store(&sandbox)["reset:shop"].is_null());
+}
+
+#[tokio::test]
+async fn reset_checks_users_of_the_data_again_once_it_holds_the_lock() {
+    let sandbox = Sandbox::new();
+    let _cleanup = Cleanup(&sandbox);
+    configure(
+        &sandbox,
+        &format!("{}\n{}", owner(&sandbox), user(&sandbox, r#""db""#)),
+    );
+    up(&sandbox, "a");
+    let owner_process = handle(&sandbox, "a", "pa");
+    let locks = state_dir(&sandbox).join("locks/env");
+    std::fs::create_dir_all(&locks).unwrap();
+    let lock = std::fs::File::create(locks.join("a.lock")).unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let errors = sandbox.dir.path().join("reset.err");
+    let mut reset = sandbox
+        .coxia_command(sandbox.dir.path(), &["reset", "a", "--yes"])
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&errors).unwrap())
+        .spawn()
+        .unwrap();
+    let mut waiting = false;
+    for _ in 0..200 {
+        let text = std::fs::read_to_string(&errors).unwrap_or_default();
+        if text.contains("waiting for another coxia") {
+            waiting = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if !waiting {
+        let _ = reset.kill();
+    }
+    assert!(waiting, "reset never waited for the env lock");
+
+    up(&sandbox, "b");
+    drop(lock);
+    let status = reset.wait().unwrap();
+    let message = std::fs::read_to_string(&errors).unwrap();
+    assert_eq!(status.code(), Some(1), "{message}");
+    assert!(message.contains("in use by b"), "{message}");
+    assert!(store(&sandbox)["reset:shop"].is_null());
+    assert_eq!(handle(&sandbox, "a", "pa").pgid, owner_process.pgid);
+    assert!(alive(&owner_process));
 }
 
 #[test]

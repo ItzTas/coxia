@@ -25,6 +25,13 @@ impl DataStep {
     pub(super) fn resets(&self, service: &str) -> bool {
         matches!(self, DataStep::Reset { services } if services.contains(service))
     }
+
+    pub(super) fn services(&self) -> Option<&BTreeSet<String>> {
+        match self {
+            DataStep::None => None,
+            DataStep::Reset { services } => Some(services),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -157,6 +164,16 @@ pub async fn data_dependants(
     Ok(dependants)
 }
 
+fn in_use(env: &str, dependants: Vec<String>) -> Result<(), DownError> {
+    if dependants.is_empty() {
+        return Ok(());
+    }
+    Err(DownError::DataInUse {
+        env: env.to_string(),
+        dependants,
+    })
+}
+
 pub async fn stop_for_data(
     app: &App,
     env: &str,
@@ -166,11 +183,9 @@ pub async fn stop_for_data(
     set_phase(&app.lua, Phase::Running);
     let store = StateStore::open(&app.paths)?;
     let dependants = data_dependants(app, &store, env, services).await?;
-    if !dependants.is_empty() && !force {
-        return Err(DownError::DataInUse {
-            env: env.to_string(),
-            dependants,
-        });
+    if !force {
+        in_use(env, dependants)?;
+        return Ok(Vec::new());
     }
     for dependant in &dependants {
         let report = down(app, dependant, true).await?;
@@ -178,10 +193,18 @@ pub async fn stop_for_data(
             eprintln!("coxia: {failure}");
         }
     }
-    let _lock = store.lock_env(env)?;
-    let Some(state) = store.read_env(env)? else {
-        return Ok(dependants);
-    };
-    stop_process_nodes(&Runners::new(app, &store), &store, state).await?;
     Ok(dependants)
+}
+
+pub(super) async fn clear_for_data(
+    app: &App,
+    store: &StateStore,
+    env: &str,
+    services: &BTreeSet<String>,
+) -> Result<(), DownError> {
+    in_use(env, data_dependants(app, store, env, services).await?)?;
+    let Some(state) = store.read_env(env)? else {
+        return Ok(());
+    };
+    stop_process_nodes(&Runners::new(app, store), store, state).await
 }
