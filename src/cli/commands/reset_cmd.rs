@@ -119,8 +119,7 @@ pub async fn reset_cmd(_app_args: &AppArgs, args: ResetArgs) -> Result<(), Error
     let flags = (args.force, args.yes);
     let lines = confirm_lines(&env, &targets);
     let Some((stopped, report)) = replace_data(&app, &env, step, flags, lines).await? else {
-        eprintln!("coxia: cancelled, nothing was reset");
-        return Ok(());
+        return Err(Error::Cancelled("reset"));
     };
     if args.json {
         let mut document = up_document(&report);

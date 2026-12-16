@@ -185,8 +185,7 @@ async fn restore_cmd(args: RestoreArgs) -> Result<(), Error> {
     let step = DataStep::Restore(plan);
     let flags = (args.force, args.yes);
     let Some((stopped, report)) = replace_data(&app, &env, step, flags, lines).await? else {
-        eprintln!("coxia: cancelled, nothing was restored");
-        return Ok(());
+        return Err(Error::Cancelled("restored"));
     };
     if args.json {
         let mut document = up_document(&report);

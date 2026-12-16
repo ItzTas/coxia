@@ -238,7 +238,7 @@ Every `--json` output is a single JSON document with `"version": 1`, except `log
 | Code | Meaning |
 | --- | --- |
 | 0 | Success. |
-| 1 | The command ran and failed: a process or container did not become ready, a plugin function raised an error, a hook failed, an I/O error. |
+| 1 | The command ran and failed: a process or container did not become ready, a plugin function raised an error, a hook failed, an I/O error. Also a `reset` or `snapshot restore` you answer `n` to at the prompt: it prints `cancelled, nothing was reset` (or `restored`) and exits 1, so a script can tell nothing happened. |
 | 2 | Bad usage or bad configuration: unknown env or flag, an invalid or untrusted config file, a plugin that fails to load, a tracked env file. |
 
 Coxia writes errors to stderr, prefixed with `coxia:`.

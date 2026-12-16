@@ -3,6 +3,8 @@
 pub enum Error {
     #[error("usage: {0}")]
     Usage(String),
+    #[error("cancelled, nothing was {0}")]
+    Cancelled(&'static str),
     #[error("{0} hook(s) failed")]
     Hooks(usize),
     #[error("io: {0}")]
@@ -110,7 +112,7 @@ impl Error {
     pub fn exit_code(&self) -> i32 {
         match self {
             Error::Usage(_) => 2,
-            Error::Io(_) | Error::Hooks(_) => 1,
+            Error::Io(_) | Error::Hooks(_) | Error::Cancelled(_) => 1,
             Error::Paths(_) => 2,
             Error::Schema(_) => 2,
             Error::Proc(_) => 1,
@@ -140,6 +142,13 @@ mod tests {
     #[test]
     fn usage_errors_exit_with_2() {
         assert_eq!(Error::Usage("x".into()).exit_code(), 2);
+    }
+
+    #[test]
+    fn a_declined_prompt_exits_with_1_and_says_nothing_happened() {
+        let err = Error::Cancelled("reset");
+        assert_eq!(err.exit_code(), 1);
+        assert_eq!(err.to_string(), "cancelled, nothing was reset");
     }
 
     #[test]
