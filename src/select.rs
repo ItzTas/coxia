@@ -15,6 +15,8 @@ const GLOB_CHARS: [char; 4] = ['*', '?', '[', '{'];
 pub enum SelectError {
     #[error("no environment named `{name}`")]
     NoSuchEnv { name: String },
+    #[error("no instance named `{name}` is known, run `coxia up` from inside that directory once")]
+    NoSuchInstance { name: String },
     #[error("no environment applies to {}", .cwd.display())]
     NoneHere { cwd: PathBuf },
     #[error("several environments apply here, name one of: {}", .candidates.join(", "))]
@@ -95,6 +97,17 @@ fn choose(candidates: Vec<String>) -> Result<String, SelectError> {
         })
 }
 
+fn missing(app: &App, name: &str) -> SelectError {
+    let name = name.to_string();
+    let is_instance = name
+        .split_once(':')
+        .is_some_and(|(rule, _)| app.config.rules.contains_key(rule));
+    match is_instance {
+        true => SelectError::NoSuchInstance { name },
+        false => SelectError::NoSuchEnv { name },
+    }
+}
+
 pub fn require_known(app: &App, name: &str) -> Result<(), Error> {
     check_name(name).map_err(|err| Error::Usage(err.to_string()))?;
     if app.config.envs.contains_key(name) {
@@ -103,10 +116,7 @@ pub fn require_known(app: &App, name: &str) -> Result<(), Error> {
     let store = StateStore::open(&app.paths)?;
     match store.read_env(name)? {
         Some(_) => Ok(()),
-        None => Err(SelectError::NoSuchEnv {
-            name: name.to_string(),
-        }
-        .into()),
+        None => Err(missing(app, name).into()),
     }
 }
 
@@ -118,9 +128,7 @@ pub fn resolve_env(
     if let Some(name) = name {
         return match app.config.envs.contains_key(name) {
             true => Ok(name.to_string()),
-            false => Err(SelectError::NoSuchEnv {
-                name: name.to_string(),
-            }),
+            false => Err(missing(app, name)),
         };
     }
     let mut candidates: Vec<String> = app

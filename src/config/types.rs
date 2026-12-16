@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -83,6 +83,7 @@ pub struct RuleDef {
 pub struct SeedSource {
     pub cwd: PathBuf,
     pub registered: Vec<RuleOrigin>,
+    pub live: Option<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone)]

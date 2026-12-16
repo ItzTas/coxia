@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use mlua::Value;
@@ -97,11 +97,33 @@ pub(super) fn collect_seeds(
         })
         .collect();
     for entry in &source.registered {
-        if rules.contains_key(&entry.rule) && !seeds.contains(entry) {
+        let stale = source
+            .live
+            .as_ref()
+            .is_some_and(|live| is_stale(rules, entry, live, paths));
+        if rules.contains_key(&entry.rule) && !stale && !seeds.contains(entry) {
             seeds.push(entry.clone());
         }
     }
     seeds
+}
+
+pub fn is_stale(
+    rules: &BTreeMap<String, RuleDef>,
+    entry: &RuleOrigin,
+    live: &BTreeSet<String>,
+    paths: &Paths,
+) -> bool {
+    if live.contains(&instance_name(&entry.rule, &entry.dir)) {
+        return false;
+    }
+    match rules.get(&entry.rule) {
+        None => true,
+        Some(rule) => {
+            !entry.dir.is_dir()
+                || nearest_match(rule, &entry.dir, paths).as_deref() != Some(entry.dir.as_path())
+        }
+    }
 }
 
 pub(super) fn describe(seed: &RuleOrigin) -> String {

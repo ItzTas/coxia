@@ -9,6 +9,7 @@ use crate::error::Error;
 use crate::lua::{LuaCtx, new_runtime};
 use crate::paths::Paths;
 use crate::plugins::{PluginRegistry, load_plugins};
+use crate::state::StateStore;
 use crate::trust::{TrustError, TrustStore};
 
 const CENTRAL_FILE: &str = "init.lua";
@@ -128,11 +129,15 @@ impl App {
             loader.load_includes().await?;
         }
         let (decls, skipped) = (loader.decls, loader.skipped);
+        let store = StateStore::open(&paths)?;
+        let known = store.read_instances_or_empty();
         let seeds = SeedSource {
             cwd: cwd.clone(),
-            registered: Vec::new(),
+            registered: known.instances.values().cloned().collect(),
+            live: Some(store.env_names()?.into_iter().collect()),
         };
         let config = build_config(decls, &registry, &paths, &seeds)?;
+        store.prune_instances(&known, &config.rules, &paths)?;
         reject_builtin_commands(&registry, &config)?;
         reject_clashing_services(&registry, &config)?;
         allow_process_paths(&lua, &config);

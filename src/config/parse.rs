@@ -1018,6 +1018,7 @@ mod tests {
             let seeds = SeedSource {
                 cwd: cwd.to_path_buf(),
                 registered: Vec::new(),
+                live: None,
             };
             self.build_seeded(&[("init.lua", code)], &seeds).await
         }
@@ -1488,6 +1489,7 @@ mod tests {
                     dir,
                 },
             ],
+            live: None,
         };
         let config = fixture
             .build_seeded(&[("init.lua", &code)], &seeds)
@@ -1667,6 +1669,7 @@ mod tests {
                 rule: "kc".into(),
                 dir: other.clone(),
             }],
+            live: None,
         };
         let code = theme_rule(&root, "return {}");
         let err = fixture
@@ -1734,6 +1737,7 @@ mod tests {
         let seeds = SeedSource {
             cwd,
             registered: Vec::new(),
+            live: None,
         };
         let phase = || *fixture.lua.app_data_ref::<crate::lua::Phase>().unwrap();
         for (body, fails) in [("return {}", false), (r#"coxia.exec({ "true" })"#, true)] {

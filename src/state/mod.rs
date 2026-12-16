@@ -1,3 +1,4 @@
+mod instances;
 mod lock;
 mod types;
 
@@ -12,6 +13,7 @@ use serde::de::DeserializeOwned;
 
 use crate::paths::Paths;
 
+pub use instances::InstanceRegistry;
 pub use lock::FileLock;
 pub use types::{
     EnvSnapshot, EnvState, NodeState, NodeStatus, ProcessSnapshot, STATE_VERSION, SharedState,
