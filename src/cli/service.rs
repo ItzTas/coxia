@@ -13,6 +13,10 @@ pub fn split_env(words: Vec<String>) -> Result<(Option<String>, Vec<String>), Er
     let mut rest = Vec::new();
     let mut words = words.into_iter();
     while let Some(word) = words.next() {
+        if word == "--" {
+            rest.extend(words);
+            break;
+        }
         let value = if word == "--env" {
             words
                 .next()
@@ -83,4 +87,20 @@ pub async fn service_cmd(app: &App, service: &str, words: Vec<String>) -> Result
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|word| word.to_string()).collect()
+    }
+
+    #[test]
+    fn env_after_the_double_dash_belongs_to_the_command() {
+        let (env, rest) = split_env(words(&["psql", "--env", "a", "--", "--env=b", "-c"])).unwrap();
+        assert_eq!(env.as_deref(), Some("a"));
+        assert_eq!(rest, words(&["psql", "--env=b", "-c"]));
+    }
 }
