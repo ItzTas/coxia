@@ -360,12 +360,12 @@ rule "kc-theme" {
 }
 ```
 
-From inside `foodv-keycloak`, `coxia up` builds the jar, starts the shared Keycloak if it is not running, creates the realm `foodv-keycloak` with the theme as its login theme and a test user, and prints the account URL. Edit the theme and run `coxia up` again to see the change. `coxia down` leaves the shared Keycloak running for the envs that still use it.
+From inside `shop-keycloak`, `coxia up` builds the jar, starts the shared Keycloak if it is not running, creates the realm `shop-keycloak` with the theme as its login theme and a test user, and prints the account URL. Edit the theme and run `coxia up` again to see the change. `coxia down` leaves the shared Keycloak running for the envs that still use it.
 
 Each theme repository gets its own realm, so a product's login never depends on which theme repository ran `up` last. A product env that wants the theme in its own realm names it once a theme instance has installed it:
 
 ```lua
-keycloak = { realm = "gestao-dv", login_theme = "keycloak-theme" },
+keycloak = { realm = "shop", login_theme = "keycloak-theme" },
 ```
 
 Command: `coxia <service> token <user> [--client ID] [--json] [--env ENV]` prints an access token for a declared user, so `curl -H "Authorization: Bearer $(coxia keycloak token admin)" ...` works. It uses the password grant with the password from `users`. The client is `--client ID`, or the only client with `direct_access = true`; with none or several it fails and says to set `direct_access = true` on one client or pass `--client`. For a confidential client (`public = false`) the secret is read through the admin API. `--json` prints `{ "version": 1, "token": { ... } }` with the whole token response. Keycloak errors are shown with their `error_description`.
