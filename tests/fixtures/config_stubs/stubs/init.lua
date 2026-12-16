@@ -37,7 +37,20 @@ return coxia.plugin {
       reset = function(svc, c, ctx)
         ctx.store:set("reset:" .. c.database, (ctx.store:get("reset:" .. c.database) or 0) + 1)
       end,
-      apply = function(svc, c, ctx) ctx.store:set("applied:" .. c.database, true) end,
+      apply = function(svc, c, ctx)
+        ctx.store:set("applied:" .. c.database, true)
+        local data = os.getenv("STUB_DATA")
+        if data then ctx.store:set("data:" .. c.database, data) end
+      end,
+      snapshot = function(svc, c, ctx)
+        coxia.fs.write(ctx.snapshot_dir .. "/data", ctx.store:get("data:" .. c.database) or "")
+        if os.getenv("STUB_SNAPSHOT_FAIL") then error("snapshot failed") end
+        return { note = "x" }
+      end,
+      restore = function(svc, c, ctx, saved)
+        ctx.store:set("data:" .. c.database, coxia.fs.read(ctx.snapshot_dir .. "/data"))
+        ctx.store:set("restored-note", saved.note)
+      end,
     },
     plain = {
       options = { port = "integer?" },

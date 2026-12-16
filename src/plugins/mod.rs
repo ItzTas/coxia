@@ -85,6 +85,8 @@ fn kind_schema() -> Schema {
         ("ready", Scalar::Function, false),
         ("apply", Scalar::Function, true),
         ("reset", Scalar::Function, true),
+        ("snapshot", Scalar::Function, true),
+        ("restore", Scalar::Function, true),
         ("late", Scalar::Function, true),
         ("late_after", Scalar::Function, true),
         ("exports", Scalar::Function, true),

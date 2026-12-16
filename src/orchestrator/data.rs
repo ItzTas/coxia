@@ -6,11 +6,12 @@ use crate::app::App;
 use crate::graph::{kind_function, used_owner};
 use crate::lua::{Phase, set_phase};
 use crate::plugins::{KindImpl, PluginError, call_sync};
+use crate::snapshot::RestorePlan;
 use crate::state::StateStore;
 
 use super::down::{down, stop_process_nodes};
 use super::runner::Runners;
-use super::types::{DownError, ResetEntry, UpError};
+use super::types::{DownError, ResetEntry, StopReport, UpError};
 
 #[derive(Debug, Default)]
 pub enum DataStep {
@@ -19,17 +20,23 @@ pub enum DataStep {
     Reset {
         services: BTreeSet<String>,
     },
+    Restore(RestorePlan),
 }
 
 impl DataStep {
-    pub(super) fn resets(&self, service: &str) -> bool {
-        matches!(self, DataStep::Reset { services } if services.contains(service))
+    pub(super) fn selects(&self, service: &str) -> bool {
+        match self {
+            DataStep::None => false,
+            DataStep::Reset { services } => services.contains(service),
+            DataStep::Restore(plan) => plan.manifest.services.contains_key(service),
+        }
     }
 
-    pub(super) fn services(&self) -> Option<&BTreeSet<String>> {
+    pub fn services(&self) -> Option<BTreeSet<String>> {
         match self {
             DataStep::None => None,
-            DataStep::Reset { services } => Some(services),
+            DataStep::Reset { services } => Some(services.clone()),
+            DataStep::Restore(plan) => Some(plan.manifest.services.keys().cloned().collect()),
         }
     }
 }
@@ -179,21 +186,21 @@ pub async fn stop_for_data(
     env: &str,
     services: &BTreeSet<String>,
     force: bool,
-) -> Result<Vec<String>, DownError> {
+) -> Result<StopReport, DownError> {
     set_phase(&app.lua, Phase::Running);
     let store = StateStore::open(&app.paths)?;
     let dependants = data_dependants(app, &store, env, services).await?;
     if !force {
         in_use(env, dependants)?;
-        return Ok(Vec::new());
+        return Ok(StopReport::default());
     }
-    for dependant in &dependants {
-        let report = down(app, dependant, true).await?;
-        for failure in &report.hook_failures {
-            eprintln!("coxia: {failure}");
-        }
+    let mut report = StopReport::default();
+    for dependant in dependants {
+        let down = down(app, &dependant, true).await?;
+        report.hook_failures.extend(down.hook_failures);
+        report.stopped.push(dependant);
     }
-    Ok(dependants)
+    Ok(report)
 }
 
 pub(super) async fn clear_for_data(

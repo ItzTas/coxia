@@ -64,6 +64,7 @@ Coxia passes a `ctx` table to the functions it calls on a plugin:
 | `env` | The env name, when one applies. |
 | `base_dir` | The directory of the file that declares the env. Relative seed or template paths resolve against it. |
 | `settings` | The env's settings table for this plugin, when the env sets one. |
+| `snapshot_dir` | Only in a kind's `snapshot` and `restore`: the absolute path of the folder that holds this service's part of the snapshot. `coxia.fs` and the `stdout_file`/`stdin_file` options of `coxia.compose.exec` accept paths inside it. |
 
 `env`, `base_dir` and `settings` are absent when the call is not about a known env. `stop` and `alive` on a runner never get them.
 
@@ -120,6 +121,8 @@ kinds = {
     ready = function(svc, ctx) return true end,
     apply = function(svc, c, ctx) end,
     reset = function(svc, c, ctx) end,
+    snapshot = function(svc, c, ctx) return { note = "..." } end,
+    restore = function(svc, c, ctx, saved) end,
     late_after = function(c) return { "api" } end,
     late = function(svc, c, ctx) end,
     exports = function(svc, c, ctx) return { url = "..." } end,
@@ -140,6 +143,8 @@ kinds = {
 | `ready(svc, ctx)` | yes | Returns true when the service accepts work. Coxia polls it every second until the timeout, and stops early if the container exits. |
 | `apply(svc, c, ctx)` | no | Configures the running service for one env's contribution (create a database, a realm). It must be safe to run again. |
 | `reset(svc, c, ctx)` | no | Deletes the data that `c` owns in the running service, so that the next `apply` creates it from nothing. It must also forget what the plugin's store remembers about that data, such as seed hashes. `coxia reset` calls it only for contributions the env owns (not `{ use = ... }`), after `ready` and before `apply`. A kind without it is skipped by `coxia reset`. |
+| `snapshot(svc, c, ctx)` | no | Writes the data that `c` owns into `ctx.snapshot_dir`, a folder Coxia created for this service. It may return a JSON-compatible table, which Coxia keeps in the snapshot's manifest and passes back to `restore`. `coxia snapshot save` calls it only for contributions the env owns, while the service is running. A kind without it is skipped by `coxia snapshot save`. |
+| `restore(svc, c, ctx, saved)` | no | Replaces the data that `c` owns with what `ctx.snapshot_dir` holds. `saved` is what `snapshot` returned, or `nil`. `coxia snapshot restore` calls it after `ready` and before `apply`, for each service in the snapshot. |
 | `late_after(c)` | no | Returns process names that must be ready before `late` runs. Each must be a process of the env. |
 | `late(svc, c, ctx)` | no | Runs after `apply` and after the processes named by `late_after`. The postgres plugin loads seed files here. |
 | `exports(svc, c, ctx)` | no | Returns a table of values. These are what a process's `vars` function sees under the service's name. |

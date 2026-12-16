@@ -1,9 +1,12 @@
-use mlua::{Table, Value};
+use std::path::Path;
+
+use mlua::{Lua, Table, Value};
 
 use crate::app::App;
 use crate::compose::project_name;
 use crate::config::ServiceDef;
 use crate::graph::used_owner;
+use crate::lua::LuaCtx;
 use crate::plugins::{KindImpl, PluginError};
 use crate::state::StateStore;
 
@@ -40,6 +43,17 @@ pub(super) fn kind_args(
     let svc = build().map_err(lua_error(&kind.plugin))?;
     let ctx = plugin_context(app, store, &kind.plugin, Some(env))?;
     Ok((svc, ctx))
+}
+
+pub fn set_snapshot_dir(lua: &Lua, ctx: &Table, dir: &Path) -> mlua::Result<()> {
+    let lua_ctx = lua
+        .app_data_ref::<LuaCtx>()
+        .ok_or_else(|| mlua::Error::external("missing Lua context"))?;
+    let mut roots = lua_ctx.allowed_roots.borrow_mut();
+    if !roots.iter().any(|root| root == dir) {
+        roots.push(dir.to_path_buf());
+    }
+    ctx.set("snapshot_dir", dir.display().to_string())
 }
 
 fn contribution_of(app: &App, env: &str, service: &str) -> Option<Table> {

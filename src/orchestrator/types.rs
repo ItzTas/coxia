@@ -31,8 +31,14 @@ pub struct UpReport {
     pub env: String,
     pub nodes: Vec<NodeReport>,
     pub summary: Vec<String>,
-    pub reset: Vec<ResetEntry>,
+    pub data: Vec<ResetEntry>,
     #[serde(skip)]
+    pub hook_failures: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StopReport {
+    pub stopped: Vec<String>,
     pub hook_failures: Vec<String>,
 }
 

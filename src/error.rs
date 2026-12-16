@@ -37,6 +37,8 @@ pub enum Error {
     Down(Box<crate::orchestrator::DownError>),
     #[error(transparent)]
     Status(Box<crate::orchestrator::StatusError>),
+    #[error(transparent)]
+    Snapshot(Box<crate::snapshot::SnapshotError>),
 }
 
 macro_rules! boxed_from {
@@ -52,7 +54,8 @@ macro_rules! boxed_from {
 boxed_from!(
     crate::orchestrator::UpError => Up,
     crate::orchestrator::DownError => Down,
-    crate::orchestrator::StatusError => Status
+    crate::orchestrator::StatusError => Status,
+    crate::snapshot::SnapshotError => Snapshot
 );
 
 fn envfile_exit_code(err: &crate::envfile::EnvFileError) -> i32 {
@@ -73,6 +76,27 @@ fn graph_exit_code(err: &crate::graph::GraphError) -> i32 {
     match err {
         crate::graph::GraphError::Plugin(crate::plugins::PluginError::Call { .. }) => 1,
         _ => 2,
+    }
+}
+
+fn up_exit_code(err: &crate::orchestrator::UpError) -> i32 {
+    match err {
+        crate::orchestrator::UpError::Usage(_) => 2,
+        crate::orchestrator::UpError::Graph(err) => graph_exit_code(err),
+        crate::orchestrator::UpError::EnvFile { source, .. } => envfile_exit_code(source),
+        _ => 1,
+    }
+}
+
+fn snapshot_exit_code(err: &crate::snapshot::SnapshotError) -> i32 {
+    use crate::snapshot::SnapshotError;
+    match err {
+        SnapshotError::BadName { .. }
+        | SnapshotError::Exists { .. }
+        | SnapshotError::Missing { .. }
+        | SnapshotError::Empty { .. } => 2,
+        SnapshotError::Targets(err) => up_exit_code(err),
+        _ => 1,
     }
 }
 
@@ -102,13 +126,9 @@ impl Error {
             Error::Logs(err) => logs_exit_code(err),
             Error::EnvFile(err) => envfile_exit_code(err),
             Error::Graph(err) => graph_exit_code(err),
-            Error::Up(err) => match &**err {
-                crate::orchestrator::UpError::Usage(_) => 2,
-                crate::orchestrator::UpError::Graph(err) => graph_exit_code(err),
-                crate::orchestrator::UpError::EnvFile { source, .. } => envfile_exit_code(source),
-                _ => 1,
-            },
+            Error::Up(err) => up_exit_code(err),
             Error::Down(_) | Error::Status(_) => 1,
+            Error::Snapshot(err) => snapshot_exit_code(err),
         }
     }
 }

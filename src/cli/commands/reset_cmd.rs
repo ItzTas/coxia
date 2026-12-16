@@ -9,7 +9,8 @@ use crate::cli::commands::up_cmd::{hook_result, print_report, up_document};
 use crate::cli::confirm::confirm;
 use crate::error::Error;
 use crate::orchestrator::{
-    DataStep, DataTargets, DownError, UpOptions, data_dependants, data_targets, stop_for_data, up,
+    DataStep, DataTargets, DownError, StopReport, UpOptions, UpReport, data_dependants,
+    data_targets, stop_for_data, up,
 };
 use crate::select::resolve_env;
 use crate::state::StateStore;
@@ -39,7 +40,7 @@ fn nothing_to_reset(env: &str, skipped: &[(String, String)]) -> Error {
     Error::Usage(message)
 }
 
-fn confirm_lines(env: &str, targets: &DataTargets, dependants: &[String]) -> Vec<String> {
+fn confirm_lines(env: &str, targets: &DataTargets) -> Vec<String> {
     let mut lines = vec![format!("reset deletes this data of env `{env}`:")];
     lines.extend(
         targets
@@ -47,20 +48,52 @@ fn confirm_lines(env: &str, targets: &DataTargets, dependants: &[String]) -> Vec
             .iter()
             .map(|entry| format!("  {}  {}  {}", entry.kind, entry.service, entry.name)),
     );
+    lines
+}
+
+pub fn skipped_json(skipped: &[(String, String)]) -> serde_json::Value {
+    skipped
+        .iter()
+        .map(|(service, reason)| serde_json::json!({ "service": service, "reason": reason }))
+        .collect()
+}
+
+pub async fn replace_data(
+    app: &App,
+    env: &str,
+    step: DataStep,
+    (force, yes): (bool, bool),
+    mut lines: Vec<String>,
+) -> Result<Option<(StopReport, UpReport)>, Error> {
+    let services = step.services().unwrap_or_default();
+    let store = StateStore::open(&app.paths)?;
+    let dependants = data_dependants(app, &store, env, &services).await?;
+    if !dependants.is_empty() && !force {
+        let env = env.to_string();
+        return Err(DownError::DataInUse { env, dependants }.into());
+    }
     if !dependants.is_empty() {
         lines.push(format!(
             "and stops {} (not restarted)",
             dependants.join(", ")
         ));
     }
-    lines
+    if !confirm(&lines, yes)? {
+        return Ok(None);
+    }
+    let stopped = stop_for_data(app, env, &services, force).await?;
+    let report = up(app, env, &UpOptions { data: step }).await?;
+    Ok(Some((stopped, report)))
 }
 
-fn skipped_json(skipped: &[(String, String)]) -> serde_json::Value {
-    skipped
+pub fn data_hook_result(stopped: &StopReport, report: &UpReport) -> Result<(), Error> {
+    let failures: Vec<String> = stopped
+        .hook_failures
         .iter()
-        .map(|(service, reason)| serde_json::json!({ "service": service, "reason": reason }))
-        .collect()
+        .chain(&report.hook_failures)
+        .cloned()
+        .collect();
+    hook_result(&failures)
 }
 
 pub async fn reset_cmd(_app_args: &AppArgs, args: ResetArgs) -> Result<(), Error> {
@@ -77,37 +110,35 @@ pub async fn reset_cmd(_app_args: &AppArgs, args: ResetArgs) -> Result<(), Error
         .iter()
         .map(|entry| entry.service.clone())
         .collect();
-    let store = StateStore::open(&app.paths)?;
-    let dependants = data_dependants(&app, &store, &env, &services).await?;
-    if !dependants.is_empty() && !args.force {
-        return Err(DownError::DataInUse { env, dependants }.into());
-    }
-    if !confirm(&confirm_lines(&env, &targets, &dependants), args.yes)? {
+    let step = DataStep::Reset { services };
+    let flags = (args.force, args.yes);
+    let lines = confirm_lines(&env, &targets);
+    let Some((stopped, report)) = replace_data(&app, &env, step, flags, lines).await? else {
         eprintln!("coxia: cancelled, nothing was reset");
         return Ok(());
-    }
-    let stopped = stop_for_data(&app, &env, &services, args.force).await?;
-    let options = UpOptions {
-        data: DataStep::Reset { services },
     };
-    let report = up(&app, &env, &options).await?;
     if args.json {
         let mut document = up_document(&report);
-        document["reset"] = serde_json::json!(report.reset);
+        document["reset"] = serde_json::json!(report.data);
         document["skipped"] = skipped_json(&targets.skipped);
-        document["stopped_dependants"] = serde_json::json!(stopped);
+        document["stopped_dependants"] = serde_json::json!(stopped.stopped);
         println!("{document}");
-        return hook_result(&report.hook_failures);
+        return data_hook_result(&stopped, &report);
     }
-    if !stopped.is_empty() {
-        println!("stopped: {} (not restarted)", stopped.join(", "));
-    }
+    print_stopped(&stopped);
     for (service, reason) in &targets.skipped {
         println!("skipped: {service} ({reason})");
     }
-    for entry in &report.reset {
+    for entry in &report.data {
         println!("reset: {} ({})", entry.service, entry.name);
     }
     print_report(&report);
-    hook_result(&report.hook_failures)
+    data_hook_result(&stopped, &report)
+}
+
+pub fn print_stopped(stopped: &StopReport) {
+    if stopped.stopped.is_empty() {
+        return;
+    }
+    println!("stopped: {} (not restarted)", stopped.stopped.join(", "));
 }

@@ -188,7 +188,7 @@ pub async fn up(app: &App, env: &str, options: &UpOptions) -> Result<UpReport, U
         false => None,
     };
     if let Some(services) = options.data.services() {
-        clear_for_data(app, &store, env, services).await?;
+        clear_for_data(app, &store, env, &services).await?;
     }
     let mut interrupt = signal(SignalKind::interrupt()).map_err(UpError::Signal)?;
     let brought = brought_up(app, &store, &graph, env).await?;
@@ -206,7 +206,7 @@ pub async fn up(app: &App, env: &str, options: &UpOptions) -> Result<UpReport, U
         exports: RefCell::new(BTreeMap::new()),
         cancel: cancel_rx,
         data: &options.data,
-        resets: RefCell::new(Vec::new()),
+        data_entries: RefCell::new(Vec::new()),
     };
 
     let order = graph.order();
@@ -306,13 +306,13 @@ pub async fn up(app: &App, env: &str, options: &UpOptions) -> Result<UpReport, U
         .collect();
     let hook_failures = run_after_hooks(app, &store, HookEvent::AfterUp, &brought).await;
     let nodes = order.iter().filter_map(|id| reports.remove(id)).collect();
-    let mut reset = run.resets.take();
-    reset.sort_by(|left, right| left.service.cmp(&right.service));
+    let mut data = run.data_entries.take();
+    data.sort_by(|left, right| left.service.cmp(&right.service));
     Ok(UpReport {
         env: env.to_string(),
         nodes,
         summary,
-        reset,
+        data,
         hook_failures,
     })
 }

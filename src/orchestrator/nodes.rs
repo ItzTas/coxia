@@ -4,7 +4,8 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mlua::{LuaSerdeExt, Table, Value};
+use mlua::serde::SerializeOptions;
+use mlua::{Function, LuaSerdeExt, Table, Value};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -22,7 +23,7 @@ use crate::state::{EnvState, NodeState, NodeStatus, StateError, StateStore, crea
 
 use super::containers::{Holding, prune_holders};
 use super::data::{DataStep, owned_name};
-use super::kinds::kind_args;
+use super::kinds::{kind_args, set_snapshot_dir};
 use super::runner::{Runners, runner_for};
 use super::types::{Failure, NodeReport, ResetEntry, RunnerError};
 use super::vars::{self, Exports};
@@ -41,7 +42,7 @@ pub(super) struct Run<'a> {
     pub next_order: Cell<u64>,
     pub cancel: watch::Receiver<bool>,
     pub data: &'a DataStep,
-    pub resets: RefCell<Vec<ResetEntry>>,
+    pub data_entries: RefCell<Vec<ResetEntry>>,
 }
 
 fn now_ms() -> u64 {
@@ -58,6 +59,11 @@ fn service_report(name: &str) -> NodeReport {
         runner: None,
         url: None,
     }
+}
+
+fn step_function(def: &ServiceDef, kind: &KindImpl, name: &str) -> Result<Function, Failure> {
+    kind_function(kind, name)?
+        .ok_or_else(|| Failure::node(format!("kind `{}` has no {name}", def.kind)))
 }
 
 fn rotate_log(log: &Path) -> std::io::Result<()> {
@@ -466,10 +472,10 @@ impl Run<'_> {
         let contribution = self.contribution(env, service);
         if let Value::Table(table) = &contribution
             && env == self.root
-            && self.data.resets(service)
+            && self.data.selects(service)
             && used_owner(table).is_none()
         {
-            self.reset_data(def, kind, (&svc, table, &ctx)).await?;
+            self.data_step(def, kind, (&svc, table, &ctx)).await?;
         }
         if let (Some(apply), false) = (kind_function(kind, "apply")?, contribution.is_nil()) {
             let args = (svc.clone(), contribution.clone(), ctx.clone());
@@ -492,19 +498,33 @@ impl Run<'_> {
         Ok(None)
     }
 
-    async fn reset_data(
+    async fn data_step(
         &self,
         def: &ServiceDef,
         kind: &KindImpl,
         (svc, c, ctx): (&Table, &Table, &Table),
     ) -> Result<(), Failure> {
-        let Some(reset) = kind_function(kind, "reset")? else {
-            return Err(Failure::node(format!("kind `{}` has no reset", def.kind)));
-        };
-        let args = (svc.clone(), c.clone(), ctx.clone());
-        call::<()>(&reset, &kind.plugin, "reset", args).await?;
+        match self.data {
+            DataStep::None => return Ok(()),
+            DataStep::Reset { .. } => {
+                let reset = step_function(def, kind, "reset")?;
+                let args = (svc.clone(), c.clone(), ctx.clone());
+                call::<()>(&reset, &kind.plugin, "reset", args).await?;
+            }
+            DataStep::Restore(plan) => {
+                let restore = step_function(def, kind, "restore")?;
+                set_snapshot_dir(&self.app.lua, ctx, &plan.service_dir(&def.name))?;
+                let saved = &plan.manifest.services[&def.name].saved;
+                let options = SerializeOptions::new()
+                    .serialize_none_to_null(false)
+                    .serialize_unit_to_null(false);
+                let saved = self.app.lua.to_value_with(saved, options)?;
+                let args = (svc.clone(), c.clone(), ctx.clone(), saved);
+                call::<()>(&restore, &kind.plugin, "restore", args).await?;
+            }
+        }
         let name = owned_name(kind, c, &self.root)?;
-        self.resets.borrow_mut().push(ResetEntry {
+        self.data_entries.borrow_mut().push(ResetEntry {
             service: def.name.clone(),
             kind: def.kind.clone(),
             name,
