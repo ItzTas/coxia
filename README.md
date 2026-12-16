@@ -55,7 +55,7 @@ coxia down
 | Per-repository config | `.coxia.lua`, found by walking up from the current directory |
 | State | `$XDG_STATE_HOME/coxia` (default `~/.local/state/coxia`) |
 
-The state directory holds `envs/<env>.json` (what is running), `shared.json`, `instances.json` (the instances rules made, see the `rule` section), `trust.json`, `plugins/<name>.json` (each plugin's private store), `compose/<project>.json` (generated compose files), `logs/<env>/<process>.log`, `snapshots/<env>/<name>/` (a `manifest.json` and one folder per service, written by `coxia snapshot save` into `.<name>.partial` first and renamed when complete), `tmux/` (short-lived start files of the tmux runner) and `locks/`. Coxia creates the directory and its folders with mode 0700, because logs can hold credentials. `HOME` must be set.
+The state directory holds `envs/<env>.json` (what is running), `shared.json`, `instances.json` (the instances rules made, see the `rule` section), `trust.json`, `plugins/<name>.json` (each plugin's private store), `compose/<project>.json` (generated compose files), `logs/<env>/<process>.log`, `plugins/keycloak-themes/<project>/<service>/<theme>/` (the unpacked themes the keycloak plugin copies into its container), `snapshots/<env>/<name>/` (a `manifest.json` and one folder per service, written by `coxia snapshot save` into `.<name>.partial` first and renamed when complete), `tmux/` (short-lived start files of the tmux runner) and `locks/`. Coxia creates the directory and its folders with mode 0700, because logs can hold credentials. `HOME` must be set.
 
 Compose project names are `<prefix>-shared` for shared services and `<prefix>-<env>` for the rest, where dots and colons in the env name become dashes. The prefix is `coxia` unless the environment variable `COXIA_COMPOSE_PREFIX` says otherwise. It mainly lets tests run side by side without touching real containers.
 
@@ -335,7 +335,7 @@ Themes: on every `up`, `apply` first runs each entry's `build` with `sh -c` in `
 
 If `login_theme` is not set and the jars hold exactly one theme with a `login` type, that theme becomes the realm's login theme. If they hold several, `up` fails and lists them. `login_theme`, `account_theme` and `email_theme` are applied on every `up`. A theme name Keycloak does not have fails `up` before the realm changes.
 
-A theme stays installed after `down`. The plugin records which env last installed each theme name on each Keycloak service. If a running env installed the same name from a different jar, `up` fails, names that env, and asks you to give one of the themes another `themeName`. If that env is down, `up` replaces its theme.
+A theme stays installed after `down`. A theme copied into the Keycloak container is lost when the container is recreated; running `coxia up` in the theme's repository installs it again. The plugin records which env last installed each theme name on each Keycloak service. If a running env installed the same name from a different jar, `up` fails, names that env, and asks you to give one of the themes another `themeName`. If that env is down, `up` replaces its theme.
 
 One rule covers a set of Keycloakify theme repositories:
 

@@ -648,7 +648,7 @@ function M.check_themes(api, themes)
           .. wanted
           .. "` (it has: "
           .. table.concat(names, ", ")
-          .. ")",
+          .. "); install it again with `coxia up` in the theme's repository",
         0
       )
     end
