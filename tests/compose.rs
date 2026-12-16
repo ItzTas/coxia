@@ -598,3 +598,96 @@ env "b" { requires = { "svc" }, processes = {}, svc = { use = "a" } }"#,
         "{calls}"
     );
 }
+
+fn probe_plugin(body: &str) -> String {
+    format!(
+        r#"return coxia.plugin {{
+  name = "box",
+  api = 1,
+  kinds = {{ box = {{
+    options = {{}},
+    fragment = function() return {{
+      image = "busybox:stable",
+      command = {{ "sh", "-c", "sleep 3600" }},
+      stop_signal = "SIGKILL",
+    }} end,
+    ready = function(svc, ctx)
+      local env = ctx.env
+      {body}
+      return true
+    end,
+  }} }},
+}}"#
+    )
+}
+
+fn probe_dir(stack: &Stack) -> PathBuf {
+    let dir = stack.state_dir().join("probe");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+#[ignore = "needs docker compose"]
+fn exec_streams_stdout_to_a_file() {
+    let stack = Stack::new(&["e"]);
+    let dir = probe_dir(&stack);
+    let out = dir.join("out.bin");
+    stack.plugin(&probe_plugin(&format!(
+        r#"local r = coxia.compose.exec(svc.name, {{ "head", "-c", "300000", "/dev/urandom" }}, {{ stdout_file = "{}", env = env }})
+      coxia.fs.write("{}", r.code .. ":" .. #r.stdout)"#,
+        out.display(),
+        dir.join("result.txt").display()
+    )));
+    stack.sandbox.write_config(OWNED);
+    stack.ok(&["up", "e"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("result.txt")).unwrap(),
+        "0:0"
+    );
+    let meta = std::fs::metadata(&out).unwrap();
+    assert_eq!(meta.len(), 300000);
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+#[ignore = "needs docker compose"]
+fn exec_reads_stdin_file() {
+    let stack = Stack::new(&["e"]);
+    let dir = probe_dir(&stack);
+    let input = dir.join("in.bin");
+    std::fs::write(&input, vec![b'x'; 250000]).unwrap();
+    stack.plugin(&probe_plugin(&format!(
+        r#"local r = coxia.compose.exec(svc.name, {{ "wc", "-c" }}, {{ stdin_file = "{}", env = env }})
+      coxia.fs.write("{}", r.stdout)"#,
+        input.display(),
+        dir.join("result.txt").display()
+    )));
+    stack.sandbox.write_config(OWNED);
+    stack.ok(&["up", "e"]);
+    let counted = std::fs::read_to_string(dir.join("result.txt")).unwrap();
+    assert_eq!(counted.trim(), "250000");
+}
+
+#[test]
+#[ignore = "needs docker compose"]
+fn cp_copies_a_directory() {
+    let stack = Stack::new(&["e"]);
+    let dir = probe_dir(&stack);
+    let source = dir.join("theme");
+    std::fs::create_dir_all(source.join("sub")).unwrap();
+    std::fs::write(source.join("sub/a.txt"), "hello").unwrap();
+    stack.plugin(&probe_plugin(&format!(
+        r#"coxia.compose.cp(svc.name, "{}", "/tmp/copied", {{ env = env }})
+      local r = coxia.compose.exec(svc.name, {{ "cat", "/tmp/copied/sub/a.txt" }}, {{ env = env, user = "root" }})
+      coxia.fs.write("{}", r.stdout)"#,
+        source.display(),
+        dir.join("result.txt").display()
+    )));
+    stack.sandbox.write_config(OWNED);
+    stack.ok(&["up", "e"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("result.txt")).unwrap(),
+        "hello"
+    );
+}
