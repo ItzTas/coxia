@@ -352,6 +352,65 @@ fn token_rejects_unknown_flags_and_missing_user() {
 }
 
 #[test]
+fn token_param_flag_needs_a_key_and_a_value() {
+    let sandbox = Sandbox::new();
+    keycloak_env(&sandbox, r#"{ id = "c", direct_access = true }"#);
+    for tail in [
+        &["--param"][..],
+        &["--param", "scope"],
+        &["--param", "=openid"],
+    ] {
+        let args = [&["kc", "token", "admin"][..], tail].concat();
+        let out = sandbox.coxia(&args);
+        assert_eq!(out.status.code(), Some(1), "{tail:?}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("KEY=VALUE"),
+            "{tail:?}: {}",
+            stderr(&out)
+        );
+    }
+}
+
+#[test]
+fn token_params_cannot_set_what_coxia_sends() {
+    let sandbox = Sandbox::new();
+    keycloak_env(
+        &sandbox,
+        r#"{ id = "c", direct_access = true, token_params = { password = "x" } }"#,
+    );
+    let configured = sandbox.coxia(&["kc", "token", "admin"]);
+    assert_eq!(configured.status.code(), Some(1), "{}", stderr(&configured));
+    let message = stderr(&configured);
+    assert!(message.contains("`password`"), "{message}");
+    assert!(message.contains("client `c`"), "{message}");
+
+    keycloak_env(&sandbox, r#"{ id = "c", direct_access = true }"#);
+    let flagged = sandbox.coxia(&["kc", "token", "admin", "--param", "grant_type=x"]);
+    assert_eq!(flagged.status.code(), Some(1), "{}", stderr(&flagged));
+    assert!(
+        stderr(&flagged).contains("`grant_type`"),
+        "{}",
+        stderr(&flagged)
+    );
+}
+
+#[test]
+fn token_params_map_names_to_strings() {
+    let sandbox = Sandbox::new();
+    for params in [r#"{ scope = 1 }"#, r#"{ "openid" }"#] {
+        keycloak_env(
+            &sandbox,
+            &format!(r#"{{ id = "c", direct_access = true, token_params = {params} }}"#),
+        );
+        let out = sandbox.coxia(&["kc", "token", "admin"]);
+        assert_eq!(out.status.code(), Some(1), "{params}: {}", stderr(&out));
+        let message = stderr(&out);
+        assert!(message.contains("token_params"), "{params}: {message}");
+        assert!(message.contains("string"), "{params}: {message}");
+    }
+}
+
+#[test]
 fn a_service_without_a_command_or_with_help_lists_its_commands() {
     let sandbox = Sandbox::new();
     sandbox.write_config(r#"service "db" { kind = "postgres" }"#);

@@ -50,6 +50,27 @@ fn payload_of(token: &str) -> Value {
     serde_json::from_slice(&bytes).expect("json payload")
 }
 
+fn organizations_in(claims: &Value) -> Vec<String> {
+    match &claims["organization"] {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(String::from))
+            .collect(),
+        Value::Object(map) => map.keys().cloned().collect(),
+        Value::Null => Vec::new(),
+        other => panic!("unexpected organization claim: {other}"),
+    }
+}
+
+fn scopes_in(claims: &Value) -> Vec<String> {
+    claims["scope"]
+        .as_str()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(String::from)
+        .collect()
+}
+
 struct Stack {
     sandbox: Sandbox,
     prefix: String,
@@ -436,14 +457,7 @@ fn token_has_roles_groups_and_organization() {
             .unwrap()
             .contains(&Value::from("/acme/gestor"))
     );
-    let organizations = match &claims["organization"] {
-        Value::Array(items) => items
-            .iter()
-            .filter_map(|item| item.as_str().map(String::from))
-            .collect::<Vec<_>>(),
-        Value::Object(map) => map.keys().cloned().collect(),
-        other => panic!("unexpected organization claim: {other}"),
-    };
+    let organizations = organizations_in(&claims);
     assert!(
         organizations.contains(&"acme".to_string()),
         "{organizations:?}"
@@ -880,6 +894,53 @@ fn token_json_wraps_the_response() {
     assert_eq!(doc["version"], 1);
     assert!(doc["token"]["access_token"].is_string(), "{doc}");
     assert!(doc["token"]["expires_in"].is_number(), "{doc}");
+}
+
+const ORG_TOKEN_REALM: &str = r#"
+  realm = "t",
+  clients = { {
+    id = "c",
+    direct_access = true,
+    optional_scopes = { "organization" },
+    token_params = { scope = "openid organization:*" },
+  } },
+  organizations = { { name = "acme", domains = { "acme.test" } } },
+  users = { { name = "usr", password = "dev-pass-1", organizations = { "acme" } } },
+"#;
+
+fn token_claims(stack: &Stack, flags: &[&str]) -> Value {
+    let args = [&["kc", "token", "usr", "--env", "a"][..], flags].concat();
+    let out = stack.coxia(&args);
+    assert!(out.status.success(), "{flags:?}: {}", stderr(&out));
+    payload_of(String::from_utf8_lossy(&out.stdout).trim_end())
+}
+
+#[test]
+#[ignore]
+fn token_params_go_into_the_request_and_param_flags_override_them() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block("a", ORG_TOKEN_REALM));
+    stack.up_ok("a");
+
+    let configured = token_claims(&stack, &[]);
+    assert!(
+        scopes_in(&configured).contains(&"organization:*".to_string()),
+        "{configured}"
+    );
+    assert_eq!(organizations_in(&configured), vec!["acme".to_string()]);
+
+    let replaced = token_claims(&stack, &["--param", "scope=openid"]);
+    assert!(
+        scopes_in(&replaced).contains(&"openid".to_string()),
+        "{replaced}"
+    );
+    assert!(organizations_in(&replaced).is_empty(), "{replaced}");
+
+    let removed = token_claims(&stack, &["--param", "scope="]);
+    assert!(
+        !scopes_in(&removed).contains(&"openid".to_string()),
+        "{removed}"
+    );
 }
 
 #[test]

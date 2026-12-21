@@ -319,7 +319,7 @@ Contribution keys (exactly one of `realm` or `use`):
 | `realm` | Realm name. |
 | `roles` | Realm role names. |
 | `client_scopes` | List of `{ name, protocol?, include_in_token_scope?, mappers? }`. Each mapper is `{ name, type, config? }`. |
-| `clients` | List of `{ id, public?, direct_access?, redirect_uris?, web_origins?, default_scopes?, optional_scopes? }`. New clients are public with standard flow on. |
+| `clients` | List of `{ id, public?, direct_access?, redirect_uris?, web_origins?, default_scopes?, optional_scopes?, token_params? }`. New clients are public with standard flow on. `token_params` only affects the `token` command, see below. |
 | `groups` | List of `{ name, roles?, children? }`, nested up to 8 levels. Names cannot contain `/`. |
 | `organizations` | List of `{ name, alias?, domains? }`. Declaring any turns organizations on for the realm. The alias defaults to a slug of the name. Keycloak 26.8 refuses to change the alias of an existing organization. |
 | `users` | List of `{ name, password, email?, first_name?, last_name?, roles?, groups?, organizations? }`. Names need at least 3 characters and are lowercased. A missing email or name gets a development default. `groups` entries are full paths such as `/tenant/admins`. |
@@ -368,7 +368,7 @@ Each theme repository gets its own realm, so a product's login never depends on 
 keycloak = { realm = "shop", login_theme = "keycloak-theme" },
 ```
 
-Command: `coxia <service> token <user> [--client ID] [--json] [--env ENV]` prints an access token for a declared user, so `curl -H "Authorization: Bearer $(coxia keycloak token admin)" ...` works. It uses the password grant with the password from `users`. The client is `--client ID`, or the only client with `direct_access = true`; with none or several it fails and says to set `direct_access = true` on one client or pass `--client`. For a confidential client (`public = false`) the secret is read through the admin API. `--json` prints `{ "version": 1, "token": { ... } }` with the whole token response. Keycloak errors are shown with their `error_description`.
+Command: `coxia <service> token <user> [--client ID] [--param KEY=VALUE]... [--json] [--env ENV]` prints an access token for a declared user, so `curl -H "Authorization: Bearer $(coxia keycloak token admin)" ...` works. It uses the password grant with the password from `users`. The request also sends the client's `token_params`, a table of extra form fields. Keycloak adds an optional client scope to a token only when the request names it, so a client whose application asks for organizations declares `token_params = { scope = "openid organization:*" }`. `--param KEY=VALUE` adds a field or replaces the one from `token_params`, and `--param KEY=` leaves it out. Neither can set `client_id`, `client_secret`, `grant_type`, `password` or `username`: Coxia sends those itself. The client is `--client ID`, or the only client with `direct_access = true`; with none or several it fails and says to set `direct_access = true` on one client or pass `--client`. For a confidential client (`public = false`) the secret is read through the admin API. `--json` prints `{ "version": 1, "token": { ... } }` with the whole token response. Keycloak errors are shown with their `error_description`.
 
 ## Plugins and the Lua API
 

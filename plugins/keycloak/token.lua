@@ -2,7 +2,9 @@ local M = {}
 
 local TOKEN_PATH = "/protocol/openid-connect/token"
 local TIMEOUT_SECS = 30
-local ACCEPTED = "--client ID, --json"
+local ACCEPTED = "--client ID, --param KEY=VALUE, --json"
+local USAGE = "keycloak: usage: token <user> [--client ID] [--param KEY=VALUE]... [--json]"
+local SENT_BY_COXIA = { "client_id", "client_secret", "grant_type", "password", "username" }
 
 local function escape(text)
   return (tostring(text):gsub("[^%w%-._~]", function(char)
@@ -10,8 +12,29 @@ local function escape(text)
   end))
 end
 
+local function refuse_sent_by_coxia(key, where)
+  for _, name in ipairs(SENT_BY_COXIA) do
+    if name == key then
+      error(
+        "keycloak: " .. where .. " cannot set `" .. key .. "`: Coxia sends "
+          .. table.concat(SENT_BY_COXIA, ", ") .. " itself",
+        0
+      )
+    end
+  end
+end
+
+local function param_of(text)
+  local key, value = (text or ""):match("^([^=]+)=(.*)$")
+  if not key then
+    error("keycloak: `--param` needs KEY=VALUE", 0)
+  end
+  refuse_sent_by_coxia(key, "`--param`")
+  return key, value
+end
+
 function M.parse(args)
-  local parsed = { positional = {} }
+  local parsed = { positional = {}, params = {} }
   local index = 1
   while index <= #args do
     local arg = args[index]
@@ -23,6 +46,10 @@ function M.parse(args)
       if not parsed.client then
         error("keycloak: `--client` needs a client id", 0)
       end
+    elseif arg == "--param" then
+      index = index + 1
+      local key, value = param_of(args[index])
+      parsed.params[key] = value
     elseif arg:sub(1, 2) == "--" then
       error("keycloak: unknown flag `" .. arg .. "`, accepted: " .. ACCEPTED, 0)
     else
@@ -75,14 +102,31 @@ function M.pick_user(c, name)
   error("keycloak: user `" .. name .. "` is not declared, declared users: " .. table.concat(names, ", "), 0)
 end
 
-local function request(url, realm, client, secret, user)
-  local form = {
-    grant_type = "password",
-    client_id = client.id,
-    username = user.name:lower(),
-    password = user.password,
-    client_secret = secret,
-  }
+local function configured_params(client)
+  local where = "client `" .. client.id .. "`"
+  for key, value in pairs(client.token_params or {}) do
+    if type(key) ~= "string" then
+      error("keycloak: " .. where .. ": token_params keys must be parameter names (strings), found " .. type(key), 0)
+    end
+    if type(value) ~= "string" then
+      error("keycloak: " .. where .. ": token_params." .. key .. " must be a string, found " .. type(value), 0)
+    end
+    refuse_sent_by_coxia(key, where .. " token_params")
+  end
+  return client.token_params or {}
+end
+
+local function form_of(configured, flags)
+  local form = {}
+  for _, source in ipairs({ configured, flags }) do
+    for key, value in pairs(source) do
+      form[key] = value ~= "" and value or nil
+    end
+  end
+  return form
+end
+
+local function request(url, realm, form)
   local response, err = coxia.http.request {
     method = "POST",
     url = url .. "/realms/" .. escape(realm) .. TOKEN_PATH,
@@ -104,12 +148,17 @@ end
 function M.run(args, c, url, secret_of)
   local parsed = M.parse(args)
   if #parsed.positional ~= 1 then
-    error("keycloak: usage: token <user> [--client ID] [--json]", 0)
+    error(USAGE, 0)
   end
   local user = M.pick_user(c, parsed.positional[1])
   local client = M.pick_client(c, parsed.client)
-  local secret = client.public == false and secret_of(client.id) or nil
-  local response = request(url, c.realm, client, secret, user)
+  local form = form_of(configured_params(client), parsed.params)
+  form.grant_type = "password"
+  form.client_id = client.id
+  form.username = user.name:lower()
+  form.password = user.password
+  form.client_secret = client.public == false and secret_of(client.id) or nil
+  local response = request(url, c.realm, form)
   if parsed.json then
     print(coxia.json.encode({ version = 1, token = response }))
   else

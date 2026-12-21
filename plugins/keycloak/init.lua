@@ -166,6 +166,7 @@ return coxia.plugin {
           web_origins = strings,
           default_scopes = strings,
           optional_scopes = strings,
+          token_params = "table?",
         })),
         groups = schema.opt(schema.list(group_schema(GROUP_DEPTH))),
         organizations = schema.opt(schema.list({
