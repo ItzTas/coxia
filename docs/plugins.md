@@ -150,7 +150,7 @@ kinds = {
 | `exports(svc, c, ctx)` | no | Returns a table of values. These are what a process's `vars` function sees under the service's name. |
 | `summary(svc, c, ctx)` | no | Returns a list of lines for the end of `coxia up` output. |
 | `ready_timeout` | no | Seconds to wait for `ready`. Default 180. A service can override it with its own `ready_timeout` option, which the kind must then declare in `options`. |
-| `commands` | no | A table `{ <word> = { help = "text", run = function(args, svc, c, ctx) end } }`. Each one becomes `coxia <service> <word> ...` for every service of this kind. The name is a single word. `args` is the list of words after the command, `c` is the contribution of the chosen env (the owner's, when it is `{ use = ... }`), and `ctx.env` is the chosen env. `print` goes to stdout. |
+| `commands` | no | A table `{ <word> = { help = "text", run = function(args, svc, c, ctx) end } }`. Each one becomes `coxia <service> <word> ...` for every service of this kind. The name is a single word. `args` is the list of words after the command, `c` is the contribution of the chosen env, and `ctx.env` is the chosen env. When that contribution is `{ use = ... }`, the command runs for the owner env instead: `c` is the owner's contribution, `ctx.env` is the owner env and `svc.project` is its compose project. `print` goes to stdout. |
 
 For one env, the container starts and becomes ready, `apply` runs, `exports` is read, the processes start (respecting `after`), and `late` runs once its processes are ready.
 

@@ -229,7 +229,7 @@ Commands that take an `ENV` pick the env this way when you omit it: the envs who
 | `coxia allow [PATH] [--json]` | Trusts a `.coxia.lua` (default: the nearest one above the current directory). Exits 2 when the file does not exist. |
 | `coxia deny [PATH] [--json]` | Withdraws that trust. |
 
-Service commands: a service whose kind declares `commands` is run as `coxia <service> <command> [ARGS...] [--env ENV]`. `--env` can go anywhere after the service name and may be given once; without it the env comes from the current directory, as above. The env must list the service in `requires`, and a `{ use = "other" }` contribution is followed to the contribution it points to. A service with commands cannot be named like a built-in subcommand or the first word of a plugin command. They appear under "Service commands" in `coxia --help`.
+Service commands: a service whose kind declares `commands` is run as `coxia <service> <command> [ARGS...] [--env ENV]`. `--env` can go anywhere after the service name and may be given once; without it the env comes from the current directory, as above. The env must list the service in `requires`, and a `{ use = "other" }` contribution is followed, so the command acts on the service of the env it points to. A service with commands cannot be named like a built-in subcommand or the first word of a plugin command. They appear under "Service commands" in `coxia --help`.
 
 Every `--json` output is a single JSON document with `"version": 1`, except `logs --json`, which prints one document per line. Shapes are in [docs/json-output.md](docs/json-output.md).
 

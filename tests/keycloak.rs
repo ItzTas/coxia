@@ -734,15 +734,26 @@ fn customize_runs_with_admin_client() {
 #[ignore]
 fn use_reuses_owner_realm() {
     let stack = Stack::new(&["a", "b"]);
-    let a = stack.env_block("a", r#"realm = "shared""#);
+    let fields = [
+        ("url", "url"),
+        ("realm", "realm"),
+        ("issuer", "issuer_uri"),
+        ("admin", "admin_url"),
+        ("w", "secrets.w"),
+    ];
+    let a = stack.env_block_exporting(
+        "a",
+        r#"realm = "shared", clients = { { id = "w", service_account = {} } },"#,
+        &fields,
+    );
     let b = stack
-        .env_block("b", r#"use = "a""#)
+        .env_block_exporting("b", r#"use = "a""#, &fields)
         .replace(r#"requires = { "kc" }"#, r#"requires = { "a", "kc" }"#);
     stack.config(&format!("{a}\n{b}"));
     stack.up_ok("a");
     stack.up_ok("b");
 
-    for key in ["url", "realm", "issuer", "admin"] {
+    for key in ["url", "realm", "issuer", "admin", "w"] {
         assert_eq!(stack.exported("a", key), stack.exported("b", key), "{key}");
     }
     assert_eq!(
@@ -750,6 +761,11 @@ fn use_reuses_owner_realm() {
         format!("{}/realms/shared", stack.url())
     );
     assert_eq!(stack.exported("b", "realm"), "shared");
+
+    let out = stack.coxia(&["kc", "token", "--env", "b"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let claims = payload_of(String::from_utf8_lossy(&out.stdout).trim_end());
+    assert_eq!(claims["azp"], "w");
 }
 
 #[test]

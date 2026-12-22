@@ -95,8 +95,6 @@ pub fn kind_call_with(
         .kinds
         .get(&def.kind)
         .ok_or_else(|| unknown("kind", &def.kind))?;
-    let (svc, ctx) = kind_args(app, store, def, kind, env)?;
-    extra(&ctx).map_err(lua_error(&kind.plugin))?;
     let own = contribution_of(app, env, service);
     let owner_env = own
         .as_ref()
@@ -107,6 +105,8 @@ pub fn kind_call_with(
     } else {
         contribution_of(app, &owner_env, service)
     };
+    let (svc, ctx) = kind_args(app, store, def, kind, &owner_env)?;
+    extra(&ctx).map_err(lua_error(&kind.plugin))?;
     Ok(KindCall {
         svc,
         c: resolved.map_or(Value::Nil, Value::Table),

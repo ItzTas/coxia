@@ -192,7 +192,7 @@ fn service_command_follows_use() {
     let sandbox = with_service();
     let out = sandbox.coxia(&["idp", "show", "--env", "b"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(stdout(&out), "idp ra b \n");
+    assert_eq!(stdout(&out), "idp ra a \n");
 }
 
 #[test]
