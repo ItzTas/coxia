@@ -15,12 +15,7 @@ function M.confidential(client)
   return client.public == false
 end
 
-function M.of(ctx, svc, realm, client)
-  local key = "client-secret:" .. svc.project .. ":" .. realm .. ":" .. client.id
-  if client.secret then
-    ctx.store:set(key, client.secret)
-    return client.secret
-  end
+function M.kept(ctx, key)
   local existing = ctx.store:get(key)
   if existing and existing ~= "" then
     return existing
@@ -28,6 +23,15 @@ function M.of(ctx, svc, realm, client)
   local fresh = M.generate()
   ctx.store:set(key, fresh)
   return fresh
+end
+
+function M.of(ctx, svc, realm, client)
+  local key = "client-secret:" .. svc.project .. ":" .. realm .. ":" .. client.id
+  if client.secret then
+    ctx.store:set(key, client.secret)
+    return client.secret
+  end
+  return M.kept(ctx, key)
 end
 
 function M.all(ctx, svc, c)

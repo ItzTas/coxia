@@ -25,14 +25,7 @@ local function url_of(svc)
 end
 
 local function admin_password(svc, ctx)
-  local key = "admin:" .. svc.project
-  local existing = ctx.store:get(key)
-  if existing and existing ~= "" then
-    return existing
-  end
-  local fresh = secrets.generate()
-  ctx.store:set(key, fresh)
-  return fresh
+  return secrets.kept(ctx, "admin:" .. svc.project)
 end
 
 local function require_realm(svc, c, ctx)
