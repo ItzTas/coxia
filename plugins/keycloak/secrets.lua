@@ -45,10 +45,19 @@ function M.all(ctx, svc, c)
 end
 
 function M.scrub(text, secrets)
+  local ordered = {}
   for _, secret in pairs(secrets) do
+    if secret ~= "" then
+      ordered[#ordered + 1] = secret
+    end
+  end
+  table.sort(ordered, function(left, right)
+    return #left > #right
+  end)
+  for _, secret in ipairs(ordered) do
     local from = 1
     local out = {}
-    while secret ~= "" do
+    while true do
       local start, stop = text:find(secret, from, true)
       if not start then
         break

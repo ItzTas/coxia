@@ -106,4 +106,29 @@ mod tests {
             assert!(err.contains("not embedded"), "{name}: {err}");
         }
     }
+
+    #[test]
+    fn keycloak_scrub_masks_longer_secrets_first() {
+        let (lua, _dir) = running_runtime();
+        let env = install_modules(&lua, MODULES).unwrap();
+        let masked: Vec<String> = lua
+            .load(
+                r#"
+                local secrets = require("keycloak.secrets")
+                return {
+                  secrets.scrub("a dev-secret-2 b dev-secret", { "dev-secret", "dev-secret-2" }),
+                  secrets.scrub("a dev-secret-2 b dev-secret", { "dev-secret-2", "dev-secret" }),
+                  secrets.scrub("x a%b.c-d y", { "a%b.c-d" }),
+                  secrets.scrub("unchanged", { "" }),
+                }
+                "#,
+            )
+            .set_environment(env)
+            .eval()
+            .unwrap();
+        assert_eq!(
+            masked,
+            ["a *** b ***", "a *** b ***", "x *** y", "unchanged"]
+        );
+    }
 }
