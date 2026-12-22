@@ -6,7 +6,7 @@ local SECRET_COMMAND = "head -c " .. SECRET_BYTES .. " /dev/urandom | od -An -tx
 function M.generate()
   local result = coxia.exec({ "sh", "-c", SECRET_COMMAND })
   if result.code ~= 0 or #result.stdout ~= SECRET_BYTES * 2 then
-    error("keycloak: cannot generate a secret from /dev/urandom")
+    error("keycloak: cannot generate a secret from /dev/urandom", 0)
   end
   return result.stdout
 end
