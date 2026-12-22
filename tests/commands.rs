@@ -288,7 +288,7 @@ fn keycloak_env_with_users(sandbox: &Sandbox, clients: &str, users: &str) {
     let dir = sandbox.dir.path().display();
     sandbox.write_config(&format!(
         r#"
-service "kc" {{ kind = "keycloak" }}
+service "kc" {{ kind = "keycloak", port = 1 }}
 env "a" {{
   applies = {{ "{dir}" }},
   requires = {{ "kc" }},
