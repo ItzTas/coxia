@@ -419,14 +419,42 @@ fn token_client_flag_must_name_a_declared_client() {
 }
 
 #[test]
-fn token_rejects_unknown_flags_and_missing_user() {
+fn token_rejects_unknown_flags_and_a_second_user() {
     let sandbox = Sandbox::new();
     keycloak_env(&sandbox, r#"{ id = "c", direct_access = true }"#);
     let flag = sandbox.coxia(&["kc", "token", "admin", "--bogus"]);
     assert_eq!(flag.status.code(), Some(1), "{}", stderr(&flag));
     assert!(stderr(&flag).contains("--json"), "{}", stderr(&flag));
-    let user = sandbox.coxia(&["kc", "token"]);
+    let user = sandbox.coxia(&["kc", "token", "admin", "bob"]);
     assert_eq!(user.status.code(), Some(1), "{}", stderr(&user));
+    assert!(stderr(&user).contains("usage"), "{}", stderr(&user));
+}
+
+#[test]
+fn token_without_a_user_needs_one_service_account_client() {
+    let sandbox = Sandbox::new();
+    for clients in [
+        r#"{ id = "c", direct_access = true }"#,
+        r#"{ id = "w", service_account = {} }, { id = "v", service_account = {} }"#,
+    ] {
+        keycloak_env(&sandbox, clients);
+        let out = sandbox.coxia(&["kc", "token"]);
+        assert_eq!(out.status.code(), Some(1), "{clients}: {}", stderr(&out));
+        let message = stderr(&out);
+        assert!(message.contains("service_account"), "{clients}: {message}");
+        assert!(message.contains("--client"), "{clients}: {message}");
+    }
+}
+
+#[test]
+fn token_client_without_a_service_account_needs_a_user() {
+    let sandbox = Sandbox::new();
+    keycloak_env(&sandbox, r#"{ id = "c", direct_access = true }"#);
+    let out = sandbox.coxia(&["kc", "token", "--client", "c"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let message = stderr(&out);
+    assert!(message.contains("client `c`"), "{message}");
+    assert!(message.contains("service_account"), "{message}");
 }
 
 #[test]

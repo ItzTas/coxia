@@ -3,7 +3,7 @@ local M = {}
 local TOKEN_PATH = "/protocol/openid-connect/token"
 local TIMEOUT_SECS = 30
 local ACCEPTED = "--client ID, --param KEY=VALUE, --json"
-local USAGE = "keycloak: usage: token <user> [--client ID] [--param KEY=VALUE]... [--json]"
+local USAGE = "keycloak: usage: token [<user>] [--client ID] [--param KEY=VALUE]... [--json]"
 local SENT_BY_COXIA = { "client_id", "client_secret", "grant_type", "password", "username" }
 
 local function escape(text)
@@ -68,15 +68,19 @@ local function declared_ids(clients)
   return table.concat(ids, ", ")
 end
 
+local function declared_client(clients, id)
+  for _, client in ipairs(clients) do
+    if client.id == id then
+      return client
+    end
+  end
+  error("keycloak: client `" .. id .. "` is not declared, declared clients: " .. declared_ids(clients), 0)
+end
+
 function M.pick_client(c, flag)
   local clients = c.clients or {}
   if flag then
-    for _, client in ipairs(clients) do
-      if client.id == flag then
-        return client
-      end
-    end
-    error("keycloak: client `" .. flag .. "` is not declared, declared clients: " .. declared_ids(clients), 0)
+    return declared_client(clients, flag)
   end
   local found = {}
   for _, client in ipairs(clients) do
@@ -86,6 +90,27 @@ function M.pick_client(c, flag)
   end
   if #found ~= 1 then
     error("keycloak: set direct_access = true on one client or pass --client", 0)
+  end
+  return found[1]
+end
+
+function M.pick_service_account(c, flag)
+  local clients = c.clients or {}
+  if flag then
+    local client = declared_client(clients, flag)
+    if not client.service_account then
+      error("keycloak: client `" .. flag .. "` has no service_account; name a user for the password grant", 0)
+    end
+    return client
+  end
+  local found = {}
+  for _, client in ipairs(clients) do
+    if client.service_account then
+      found[#found + 1] = client
+    end
+  end
+  if #found ~= 1 then
+    error("keycloak: declare service_account on one client or pass --client", 0)
   end
   return found[1]
 end
@@ -147,17 +172,22 @@ end
 
 function M.run(args, c, url, secret_of)
   local parsed = M.parse(args)
-  if #parsed.positional ~= 1 then
+  if #parsed.positional > 1 then
     error(USAGE, 0)
   end
-  local user = M.pick_user(c, parsed.positional[1])
-  local client = M.pick_client(c, parsed.client)
+  local name = parsed.positional[1]
+  local user = name and M.pick_user(c, name)
+  local client = user and M.pick_client(c, parsed.client) or M.pick_service_account(c, parsed.client)
   local form = form_of(configured_params(client), parsed.params)
-  form.grant_type = "password"
   form.client_id = client.id
-  form.username = user.name:lower()
-  form.password = user.password
   form.client_secret = secret_of(client)
+  if user then
+    form.grant_type = "password"
+    form.username = user.name:lower()
+    form.password = user.password
+  else
+    form.grant_type = "client_credentials"
+  end
   local response = request(url, c.realm, form)
   if parsed.json then
     print(coxia.json.encode({ version = 1, token = response }))

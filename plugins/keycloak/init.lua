@@ -140,7 +140,7 @@ return coxia.plugin {
       end,
       commands = {
         token = {
-          help = "Print an access token for a declared user",
+          help = "Print an access token for a declared user, or for a service account without a user",
           run = function(args, svc, c, ctx)
             require_realm(svc, c, ctx)
             declaration.check(c)

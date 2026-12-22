@@ -400,6 +400,23 @@ impl Stack {
         })
     }
 
+    fn status_with_token(&self, path: &str, token: &str) -> u16 {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            client()
+                .get(format!("{}{path}", self.url()))
+                .bearer_auth(token)
+                .send()
+                .await
+                .expect("request with token")
+                .status()
+                .as_u16()
+        })
+    }
+
     fn password_grant(
         &self,
         realm: &str,
@@ -1335,4 +1352,46 @@ fn same_theme_name_on_another_keycloak_service_does_not_conflict() {
     let page = stack.login_page_on(&format!("http://localhost:{port}"), "tb");
     assert!(page.contains("COXIA-MARKER-B"), "{page}");
     assert!(stack.login_page("ta").contains("COXIA-MARKER-A"));
+}
+
+#[test]
+#[ignore]
+fn service_account_tokens_carry_their_roles_and_reach_the_admin_api() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t",
+  clients = { { id = "worker", default_scopes = { "kc-admin-api" }, service_account = {
+    client_roles = { ["realm-management"] = { "view-users" } },
+  } } },"#,
+    ));
+    stack.up_ok("a");
+
+    let out = stack.coxia(&["kc", "token", "--env", "a"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let token = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+    let claims = payload_of(&token);
+    assert!(
+        claims["resource_access"]["realm-management"]["roles"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("view-users")),
+        "{claims}"
+    );
+    assert!(
+        !scopes_in(&claims).contains(&"openid".to_string()),
+        "{claims}"
+    );
+    assert_eq!(
+        stack.status_with_token("/admin/realms/t/users", &token),
+        200
+    );
+
+    let scoped = stack.coxia(&["kc", "token", "--env", "a", "--param", "scope=openid"]);
+    assert!(scoped.status.success(), "{}", stderr(&scoped));
+    let claims = payload_of(String::from_utf8_lossy(&scoped.stdout).trim_end());
+    assert!(
+        scopes_in(&claims).contains(&"openid".to_string()),
+        "{claims}"
+    );
 }
