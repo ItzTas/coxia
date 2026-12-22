@@ -12,7 +12,7 @@ function M.generate()
 end
 
 function M.confidential(client)
-  return client.public == false
+  return client.public == false or client.service_account ~= nil
 end
 
 function M.kept(ctx, key)

@@ -109,6 +109,8 @@ return coxia.plugin {
           optional_scopes = strings,
           token_params = "table?",
           secret = "string?",
+          roles = strings,
+          service_account = schema.opt({ roles = strings, client_roles = "table?" }),
         })),
         groups = schema.opt(schema.list(group_schema(GROUP_DEPTH))),
         organizations = schema.opt(schema.list({
@@ -123,6 +125,7 @@ return coxia.plugin {
           first_name = "string?",
           last_name = "string?",
           roles = strings,
+          client_roles = "table?",
           groups = strings,
           organizations = strings,
         })),

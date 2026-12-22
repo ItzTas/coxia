@@ -319,10 +319,10 @@ Contribution keys (exactly one of `realm` or `use`):
 | `realm` | Realm name. |
 | `roles` | Realm role names. |
 | `client_scopes` | List of `{ name, protocol?, include_in_token_scope?, mappers? }`. Each mapper is `{ name, type, config? }`. |
-| `clients` | List of `{ id, public?, direct_access?, redirect_uris?, web_origins?, default_scopes?, optional_scopes?, token_params?, secret? }`. New clients are public with standard flow on. `token_params` only affects the `token` command, see below. |
+| `clients` | List of `{ id, public?, direct_access?, redirect_uris?, web_origins?, default_scopes?, optional_scopes?, token_params?, secret?, roles?, service_account? }`. New clients are public with standard flow on. `token_params` only affects the `token` command, see below. |
 | `groups` | List of `{ name, roles?, children? }`, nested up to 8 levels. Names cannot contain `/`. |
 | `organizations` | List of `{ name, alias?, domains? }`. Declaring any turns organizations on for the realm. The alias defaults to a slug of the name. Keycloak 26.8 refuses to change the alias of an existing organization. |
-| `users` | List of `{ name, password, email?, first_name?, last_name?, roles?, groups?, organizations? }`. Names need at least 3 characters and are lowercased. A missing email or name gets a development default. `groups` entries are full paths such as `/tenant/admins`. |
+| `users` | List of `{ name, password, email?, first_name?, last_name?, roles?, client_roles?, groups?, organizations? }`. Names need at least 3 characters and are lowercased. A missing email or name gets a development default. `groups` entries are full paths such as `/tenant/admins`. |
 | `themes` | List of `{ jar, build?, cwd? }`: theme jars to install, see Themes below. |
 | `login_theme` | Login theme of the realm. Defaults to the only installed theme that has a `login` type. |
 | `account_theme` | Account console theme of the realm. |
@@ -332,6 +332,8 @@ Contribution keys (exactly one of `realm` or `use`):
 Exports: `url`, `realm`, `issuer_uri`, `admin_url`, `secrets`. The `up` summary lists the declared users with their passwords. When `themes` is set, it also prints `login: <url>/realms/<realm>/account`, a page that shows the realm's login.
 
 A confidential client (`public = false`) has a secret. Coxia uses the declared `secret`, or generates one the first time, and keeps it in `plugins/keycloak.json`. Every `up` sets that secret on the client, so it stays the same after `coxia reset` or after someone regenerates it in the admin console. Coxia keeps using the last secret when `secret` is removed from the declaration. Declaring `secret` on a public client is an error. A process reads the secrets from the `secrets` export, a table from client id to secret, for example `CLIENT_SECRET = s.keycloak.secrets["my-api"]`. Coxia never prints a client secret.
+
+A client with `service_account` can log in as itself through the client credentials grant. `service_account = { roles = { ... }, client_roles = { [client id] = { ... } } }` gives its service account user realm roles and client roles. Both keys are optional. Such a client is confidential, so `public = true` next to `service_account` is an error. `client_roles` can name the roles of built-in clients such as `realm-management`, or of declared clients, whose roles come from their `roles` list. Users accept `client_roles` in the same shape.
 
 Themes: on every `up`, `apply` first runs each entry's `build` with `sh -c` in `cwd`. `cwd` defaults to the env's base directory, which for a rule instance is the matched directory. If `build` exits non-zero, `up` fails and shows the last 20 lines of its output, stdout and stderr together in the order they were printed. Then the plugin reads the jar and copies each `theme/<name>/` folder in it into the Keycloak container as `/opt/keycloak/themes/<name>`, replacing the old copy. A relative `jar` or `cwd` resolves against the base directory. A `jar` outside the folders Coxia may touch (the config directory, the state directory, every process `path` and every env's base directory) is refused. A theme name found in two jars of the same env is an error naming both jars. Keycloak in `start-dev` does not cache themes, so a changed theme shows up without a restart.
 

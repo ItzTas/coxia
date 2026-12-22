@@ -277,6 +277,14 @@ fn help_lists_service_commands() {
 }
 
 fn keycloak_env(sandbox: &Sandbox, clients: &str) {
+    keycloak_env_with_users(
+        sandbox,
+        clients,
+        r#"{ name = "admin", password = "dev-pass-1" }, { name = "bob", password = "dev-pass-2" }"#,
+    );
+}
+
+fn keycloak_env_with_users(sandbox: &Sandbox, clients: &str, users: &str) {
     let dir = sandbox.dir.path().display();
     sandbox.write_config(&format!(
         r#"
@@ -287,11 +295,56 @@ env "a" {{
   kc = {{
     realm = "t",
     clients = {{ {clients} }},
-    users = {{ {{ name = "admin", password = "dev-pass-1" }}, {{ name = "bob", password = "dev-pass-2" }} }},
+    users = {{ {users} }},
   }},
 }}
 "#
     ));
+}
+
+#[test]
+fn service_account_clients_cannot_be_public() {
+    let sandbox = Sandbox::new();
+    keycloak_env(
+        &sandbox,
+        r#"{ id = "c", direct_access = true }, { id = "w", public = true, service_account = {} }"#,
+    );
+    let out = sandbox.coxia(&["kc", "token", "admin"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let message = stderr(&out);
+    assert!(message.contains("clients[w]"), "{message}");
+    assert!(message.contains("public = true"), "{message}");
+}
+
+#[test]
+fn client_roles_map_client_ids_to_lists_of_role_names() {
+    let sandbox = Sandbox::new();
+    keycloak_env(
+        &sandbox,
+        r#"{ id = "c", direct_access = true }, { id = "w", service_account = { client_roles = { "view-users" } } }"#,
+    );
+    let listed = sandbox.coxia(&["kc", "token", "admin"]);
+    assert_eq!(listed.status.code(), Some(1), "{}", stderr(&listed));
+    let message = stderr(&listed);
+    assert!(
+        message.contains("clients[w].service_account.client_roles"),
+        "{message}"
+    );
+    assert!(message.contains("client ids"), "{message}");
+
+    keycloak_env_with_users(
+        &sandbox,
+        r#"{ id = "c", direct_access = true }"#,
+        r#"{ name = "ana", password = "p", client_roles = { ["realm-management"] = "view-users" } }"#,
+    );
+    let flat = sandbox.coxia(&["kc", "token", "ana"]);
+    assert_eq!(flat.status.code(), Some(1), "{}", stderr(&flat));
+    let message = stderr(&flat);
+    assert!(
+        message.contains("users[ana].client_roles[realm-management]"),
+        "{message}"
+    );
+    assert!(message.contains("list of role names"), "{message}");
 }
 
 #[test]

@@ -62,6 +62,16 @@ fn organizations_in(claims: &Value) -> Vec<String> {
     }
 }
 
+fn role_names(value: &Value) -> Vec<String> {
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item["name"].as_str().map(String::from))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn scopes_in(claims: &Value) -> Vec<String> {
     claims["scope"]
         .as_str()
@@ -467,17 +477,72 @@ const FULL_REALM: &str = r#"
     direct_access = true,
     default_scopes = { "groups" },
     optional_scopes = { "organization" },
-  } },
+  }, {
+    id = "worker",
+    service_account = { roles = { "PLATFORM_ADMIN" }, client_roles = { app = { "reader" } } },
+  }, { id = "app", roles = { "reader" } } },
   groups = { { name = "acme", children = { { name = "gestor" } } } },
   organizations = { { name = "acme", domains = { "acme.test" } } },
   users = { {
     name = "usr",
     password = "dev-pass-1",
     roles = { "PLATFORM_ADMIN" },
+    client_roles = { app = { "reader" } },
     groups = { "/acme/gestor" },
     organizations = { "acme" },
   } },
 "#;
+
+#[test]
+#[ignore]
+fn declared_client_roles_reach_service_accounts_and_users() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t",
+  roles = { "platform" },
+  clients = {
+    { id = "worker", service_account = {
+      roles = { "platform" },
+      client_roles = { app = { "reader" }, ["realm-management"] = { "view-users" } },
+    } },
+    { id = "app", roles = { "reader" } },
+  },
+  users = { { name = "usr", password = "dev-pass-1", client_roles = { app = { "reader" } } } },"#,
+    ));
+    stack.up_ok("a");
+
+    let worker = stack.client_uuid("a", "t", "worker");
+    let client = stack.admin_get("a", &format!("/t/clients/{worker}"));
+    assert_eq!(client["publicClient"], false);
+    assert_eq!(client["serviceAccountsEnabled"], true);
+    let account = stack.admin_get("a", &format!("/t/clients/{worker}/service-account-user"));
+    let mappings = stack.admin_get(
+        "a",
+        &format!("/t/users/{}/role-mappings", account["id"].as_str().unwrap()),
+    );
+    assert!(
+        role_names(&mappings["realmMappings"]).contains(&"platform".to_string()),
+        "{mappings}"
+    );
+    assert!(
+        role_names(&mappings["clientMappings"]["app"]["mappings"]).contains(&"reader".to_string()),
+        "{mappings}"
+    );
+    assert!(
+        role_names(&mappings["clientMappings"]["realm-management"]["mappings"])
+            .contains(&"view-users".to_string()),
+        "{mappings}"
+    );
+    let user = stack.admin_get(
+        "a",
+        &format!("/t/users/{}/role-mappings", stack.user_id("a", "t", "usr")),
+    );
+    assert!(
+        role_names(&user["clientMappings"]["app"]["mappings"]).contains(&"reader".to_string()),
+        "{user}"
+    );
+}
 
 #[test]
 #[ignore]
@@ -602,6 +667,11 @@ fn apply_twice_changes_nothing() {
         ),
     );
     assert_eq!(members.as_array().unwrap().len(), 1);
+    let app = stack.client_uuid("a", "t", "app");
+    assert_eq!(
+        role_names(&stack.admin_get("a", &format!("/t/clients/{app}/roles"))),
+        ["reader"]
+    );
 }
 
 #[test]
@@ -715,6 +785,32 @@ fn unknown_references_name_the_key_and_the_status() {
         "{}",
         stderr(&out)
     );
+
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", clients = { { id = "w", service_account = { client_roles = { ghost = { "x" } } } } },"#,
+    ));
+    let out = stack.up("a");
+    assert_eq!(out.status.code(), Some(1));
+    let text = stderr(&out);
+    assert!(
+        text.contains("clients[w].service_account.client_roles[ghost]"),
+        "{text}"
+    );
+    assert!(text.contains("`ghost`"), "{text}");
+
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", users = { { name = "usr", password = "p", client_roles = { ["realm-management"] = { "nope" } } } },"#,
+    ));
+    let out = stack.up("a");
+    assert_eq!(out.status.code(), Some(1));
+    let text = stderr(&out);
+    assert!(
+        text.contains("users[usr].client_roles[realm-management]"),
+        "{text}"
+    );
+    assert!(text.contains("`nope`"), "{text}");
 }
 
 #[test]

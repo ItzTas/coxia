@@ -29,14 +29,43 @@ local function check_groups(groups, parent)
   end
 end
 
+local function is_list_of_strings(value)
+  if type(value) ~= "table" then
+    return false
+  end
+  for key, item in pairs(value) do
+    if type(key) ~= "number" or type(item) ~= "string" then
+      return false
+    end
+  end
+  return true
+end
+
+local function check_client_roles(map, where)
+  for key, roles in pairs(map or {}) do
+    if type(key) ~= "string" then
+      error("keycloak: " .. where .. ": keys must be client ids (strings), found " .. type(key), 0)
+    end
+    if not is_list_of_strings(roles) then
+      error("keycloak: " .. where .. "[" .. key .. "] must be a list of role names", 0)
+    end
+  end
+end
+
 local function check_clients(clients)
   for _, client in ipairs(clients or {}) do
+    if client.service_account ~= nil and client.public == true then
+      error("keycloak: clients[" .. client.id .. "]: a client with service_account is confidential, remove public = true", 0)
+    end
+    if client.service_account then
+      check_client_roles(client.service_account.client_roles, "clients[" .. client.id .. "].service_account.client_roles")
+    end
     local where = "keycloak: clients[" .. client.id .. "].secret"
     if client.secret == "" then
       error(where .. " cannot be empty", 0)
     end
     if client.secret ~= nil and not secrets.confidential(client) then
-      error(where .. ": only a confidential client has a secret, set public = false", 0)
+      error(where .. ": only a confidential client has a secret, set public = false or declare service_account", 0)
     end
   end
 end
@@ -45,6 +74,9 @@ function M.check(c)
   check_groups(c.groups)
   admin.check(c)
   check_clients(c.clients)
+  for _, user in ipairs(c.users or {}) do
+    check_client_roles(user.client_roles, "users[" .. user.name .. "].client_roles")
+  end
 end
 
 return M
