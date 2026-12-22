@@ -317,6 +317,26 @@ fn service_account_clients_cannot_be_public() {
 }
 
 #[test]
+fn service_account_clients_accept_a_declared_secret() {
+    let sandbox = Sandbox::new();
+    keycloak_env(
+        &sandbox,
+        r#"{ id = "w", secret = "dev-secret", service_account = {} }"#,
+    );
+    let out = sandbox.coxia(&["kc", "token", "--env", "a"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let message = stderr(&out);
+    assert!(
+        !message.contains("only a confidential client has a secret"),
+        "{message}"
+    );
+    assert!(
+        message.contains("keycloak: cannot reach http://localhost:1"),
+        "{message}"
+    );
+}
+
+#[test]
 fn client_roles_map_client_ids_to_lists_of_role_names() {
     let sandbox = Sandbox::new();
     keycloak_env(
