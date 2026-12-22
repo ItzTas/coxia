@@ -307,8 +307,9 @@ local function client_defaults()
   }
 end
 
-local function declared_client_fields(client)
+local function declared_client_fields(client, secret)
   local fields = { clientId = client.id }
+  fields.secret = secret
   fields.publicClient = client.public
   fields.directAccessGrantsEnabled = client.direct_access
   fields.redirectUris = client.redirect_uris and array(client.redirect_uris) or nil
@@ -350,10 +351,10 @@ local function find_client(api, base, id)
   end
 end
 
-local function ensure_client(api, base, client)
+local function ensure_client(api, base, client, secret)
   local where = "clients[" .. client.id .. "]"
   api.scope = where
-  local declared = declared_client_fields(client)
+  local declared = declared_client_fields(client, secret)
   local found = find_client(api, base, client.id)
   if not found then
     api.must("POST", base .. "/clients", { json = overlay(client_defaults(), declared) })
@@ -655,7 +656,7 @@ function M.check_themes(api, themes)
   end
 end
 
-function M.converge(api, realm, c, themes)
+function M.converge(api, realm, c, themes, secrets)
   local base = "/admin/realms/" .. escape(realm)
   ensure_realm(api, realm, c.organizations ~= nil, themes or {})
   ensure_roles(api, base, c.roles or {})
@@ -663,7 +664,7 @@ function M.converge(api, realm, c, themes)
     ensure_scope(api, base, scope)
   end
   for _, client in ipairs(c.clients or {}) do
-    ensure_client(api, base, client)
+    ensure_client(api, base, client, (secrets or {})[client.id])
   end
   local paths = {}
   for _, group in ipairs(c.groups or {}) do

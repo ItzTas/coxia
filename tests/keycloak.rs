@@ -234,6 +234,52 @@ impl Stack {
         )
     }
 
+    fn env_block_exporting(
+        &self,
+        env: &str,
+        contribution: &str,
+        fields: &[(&str, &str)],
+    ) -> String {
+        let echo = fields
+            .iter()
+            .map(|(key, _)| format!("{key}=${}", key.to_uppercase()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let vars = fields
+            .iter()
+            .map(|(key, field)| format!("{} = s.kc.{field}", key.to_uppercase()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let first = fields.first().map_or("x", |(key, _)| key);
+        format!(
+            r#"env "{env}" {{
+  requires = {{ "kc" }},
+  kc = {{ {contribution} }},
+  processes = {{ show = {{
+    path = "{path}",
+    run = "echo {echo}; sleep 300",
+    ready = {{ log = "{first}=", timeout = 20 }},
+    vars = function(s) return {{ {vars} }} end,
+  }} }},
+}}"#,
+            path = self.sandbox.dir.path().display()
+        )
+    }
+
+    fn client_uuid(&self, env: &str, realm: &str, client_id: &str) -> String {
+        let found = self.admin_get(env, &format!("/{realm}/clients?clientId={client_id}"));
+        found[0]["id"].as_str().expect("a client id").to_string()
+    }
+
+    fn client_secret(&self, env: &str, realm: &str, client_id: &str) -> String {
+        let uuid = self.client_uuid(env, realm, client_id);
+        let secret = self.admin_get(env, &format!("/{realm}/clients/{uuid}/client-secret"));
+        secret["value"]
+            .as_str()
+            .expect("a client secret")
+            .to_string()
+    }
+
     fn log(&self, env: &str) -> String {
         std::fs::read_to_string(self.state_dir().join(format!("logs/{env}/show.log")))
             .unwrap_or_default()
@@ -862,6 +908,69 @@ const TOKEN_REALM: &str = r#"
   clients = { { id = "c", direct_access = true } },
   users = { { name = "admin", password = "dev-pass-1" } },
 "#;
+
+#[test]
+#[ignore]
+fn client_secrets_are_kept_applied_and_exported() {
+    let stack = Stack::new(&["a"]);
+    let write = |secret: &str| {
+        let contribution = format!(
+            r#"realm = "t",
+  clients = {{
+    {{ id = "api", public = false, direct_access = true{secret} }},
+    {{ id = "job", public = false }},
+  }},
+  users = {{ {{ name = "usr", password = "dev-pass-1" }} }},"#
+        );
+        stack.config(&stack.env_block_exporting(
+            "a",
+            &contribution,
+            &[("api", "secrets.api"), ("job", "secrets.job")],
+        ));
+    };
+    write(r#", secret = "declared-secret""#);
+    stack.up_ok("a");
+
+    assert_eq!(stack.exported("a", "api"), "declared-secret");
+    let job = stack.exported("a", "job");
+    assert_eq!(job.len(), 32, "{job}");
+    assert!(job.chars().all(|c| c.is_ascii_hexdigit()), "{job}");
+    assert_eq!(stack.client_secret("a", "t", "api"), "declared-secret");
+    assert_eq!(stack.client_secret("a", "t", "job"), job);
+    let token = stack.coxia(&["kc", "token", "usr", "--env", "a"]);
+    assert!(token.status.success(), "{}", stderr(&token));
+    let again = stack.coxia(&["up", "a", "--json"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&again.stdout),
+        stderr(&again)
+    );
+    assert!(!printed.contains("declared-secret"), "{printed}");
+    assert!(!printed.contains(&job), "{printed}");
+
+    let uuid = stack.client_uuid("a", "t", "job");
+    stack.admin_post(
+        "a",
+        &format!("/t/clients/{uuid}/client-secret"),
+        &serde_json::json!({}),
+    );
+    assert_ne!(stack.client_secret("a", "t", "job"), job);
+    stack.up_ok("a");
+    assert_eq!(stack.client_secret("a", "t", "job"), job);
+
+    write(r#", secret = "declared-secret-2""#);
+    stack.up_ok("a");
+    assert_eq!(stack.client_secret("a", "t", "api"), "declared-secret-2");
+    write("");
+    stack.up_ok("a");
+    assert_eq!(stack.client_secret("a", "t", "api"), "declared-secret-2");
+
+    let reset = stack.coxia(&["reset", "a", "--yes"]);
+    assert!(reset.status.success(), "{}", stderr(&reset));
+    assert_eq!(stack.client_secret("a", "t", "job"), job);
+    assert_eq!(stack.client_secret("a", "t", "api"), "declared-secret-2");
+}
 
 #[test]
 #[ignore]

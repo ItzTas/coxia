@@ -157,7 +157,7 @@ function M.run(args, c, url, secret_of)
   form.client_id = client.id
   form.username = user.name:lower()
   form.password = user.password
-  form.client_secret = client.public == false and secret_of(client.id) or nil
+  form.client_secret = secret_of(client)
   local response = request(url, c.realm, form)
   if parsed.json then
     print(coxia.json.encode({ version = 1, token = response }))

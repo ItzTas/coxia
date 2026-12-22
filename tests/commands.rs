@@ -295,6 +295,31 @@ env "a" {{
 }
 
 #[test]
+fn client_secrets_need_a_confidential_client() {
+    let sandbox = Sandbox::new();
+    for (clients, wanted) in [
+        (
+            r#"{ id = "c", direct_access = true, secret = "s" }"#,
+            "public = false",
+        ),
+        (
+            r#"{ id = "c", direct_access = true, public = false, secret = "" }"#,
+            "empty",
+        ),
+    ] {
+        keycloak_env(&sandbox, clients);
+        let out = sandbox.coxia(&["kc", "token", "admin"]);
+        assert_eq!(out.status.code(), Some(1), "{clients}: {}", stderr(&out));
+        let message = stderr(&out);
+        assert!(
+            message.contains("clients[c].secret"),
+            "{clients}: {message}"
+        );
+        assert!(message.contains(wanted), "{clients}: {message}");
+    }
+}
+
+#[test]
 fn token_unknown_user_lists_declared_users() {
     let sandbox = Sandbox::new();
     keycloak_env(&sandbox, r#"{ id = "c", direct_access = true }"#);

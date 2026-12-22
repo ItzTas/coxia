@@ -16,6 +16,14 @@ pub const MODULES: &[(&str, &str)] = &[
         include_str!("../../plugins/keycloak/admin.lua"),
     ),
     (
+        "keycloak.declaration",
+        include_str!("../../plugins/keycloak/declaration.lua"),
+    ),
+    (
+        "keycloak.secrets",
+        include_str!("../../plugins/keycloak/secrets.lua"),
+    ),
+    (
         "keycloak.themes",
         include_str!("../../plugins/keycloak/themes.lua"),
     ),
