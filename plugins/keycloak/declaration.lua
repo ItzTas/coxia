@@ -33,12 +33,14 @@ local function is_list_of_strings(value)
   if type(value) ~= "table" then
     return false
   end
+  local count = 0
   for key, item in pairs(value) do
-    if type(key) ~= "number" or type(item) ~= "string" then
+    count = count + 1
+    if math.type(key) ~= "integer" or key < 1 or type(item) ~= "string" then
       return false
     end
   end
-  return true
+  return #value == count
 end
 
 local function check_client_roles(map, where)

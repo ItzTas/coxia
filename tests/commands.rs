@@ -365,6 +365,20 @@ fn client_roles_map_client_ids_to_lists_of_role_names() {
         "{message}"
     );
     assert!(message.contains("list of role names"), "{message}");
+
+    keycloak_env_with_users(
+        &sandbox,
+        r#"{ id = "c", direct_access = true }"#,
+        r#"{ name = "ana", password = "p", client_roles = { ["realm-management"] = { [1] = "a", [3] = "b" } } }"#,
+    );
+    let sparse = sandbox.coxia(&["kc", "token", "ana"]);
+    assert_eq!(sparse.status.code(), Some(1), "{}", stderr(&sparse));
+    let message = stderr(&sparse);
+    assert!(
+        message.contains("users[ana].client_roles[realm-management]"),
+        "{message}"
+    );
+    assert!(message.contains("list of role names"), "{message}");
 }
 
 #[test]
