@@ -377,3 +377,7 @@ Command: `coxia <service> token [<user>] [--client ID] [--param KEY=VALUE]... [-
 ## Plugins and the Lua API
 
 User plugins, the declaration format and the `coxia` Lua API are described in [docs/plugins.md](docs/plugins.md).
+
+## License
+
+[MIT](LICENSE)

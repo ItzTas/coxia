@@ -2,6 +2,10 @@
 name = "coxia"
 version = "0.1.0"
 edition = "2024"
+description = "Brings up development environments that span several repositories, configured in Lua"
+repository = "https://github.com/ItzTas/coxia"
+readme = "README.md"
+license = "MIT"
 publish = false
 
 [lints.rust]
