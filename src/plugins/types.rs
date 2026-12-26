@@ -49,6 +49,7 @@ pub struct KindImpl {
     pub options: Schema,
     pub contribution: Schema,
     pub table: Table,
+    pub commands: BTreeMap<String, CommandImpl>,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +113,8 @@ pub enum PluginError {
         function: String,
         source: mlua::Error,
     },
+    #[error("unknown {what} `{name}`")]
+    Unknown { what: String, name: String },
     #[error("plugins: {path}: {source}")]
     Io {
         path: PathBuf,
@@ -119,7 +122,7 @@ pub enum PluginError {
     },
 }
 
-fn without_traceback(source: &mlua::Error) -> String {
+pub(crate) fn without_traceback(source: &mlua::Error) -> String {
     let text = source.to_string();
     match text.split_once("\nstack traceback:") {
         Some((message, _)) => message.trim_end().to_string(),

@@ -55,7 +55,7 @@ coxia down
 | Per-repository config | `.coxia.lua`, found by walking up from the current directory |
 | State | `$XDG_STATE_HOME/coxia` (default `~/.local/state/coxia`) |
 
-The state directory holds `envs/<env>.json` (what is running), `shared.json`, `trust.json`, `plugins/<name>.json` (each plugin's private store), `compose/<project>.json` (generated compose files), `logs/<env>/<process>.log`, `tmux/` (short-lived start files of the tmux runner) and `locks/`. Coxia creates the directory and its folders with mode 0700, because logs can hold credentials. `HOME` must be set.
+The state directory holds `envs/<env>.json` (what is running), `shared.json`, `instances.json` (the instances rules made, see the `rule` section), `trust.json`, `plugins/<name>.json` (each plugin's private store), `compose/<project>.json` (generated compose files), `logs/<env>/<process>.log`, `plugins/keycloak-themes/<project>/<service>/<theme>/` (the unpacked themes the keycloak plugin copies into its container), `snapshots/<env>/<name>/` (a `manifest.json` and one folder per service, written by `coxia snapshot save` into `.<name>.partial` first and renamed when complete), `tmux/` (short-lived start files of the tmux runner) and `locks/`. Coxia creates the directory and its folders with mode 0700, because logs can hold credentials. `HOME` must be set.
 
 Compose project names are `<prefix>-shared` for shared services and `<prefix>-<env>` for the rest, where dots and colons in the env name become dashes. The prefix is `coxia` unless the environment variable `COXIA_COMPOSE_PREFIX` says otherwise. It mainly lets tests run side by side without touching real containers.
 
@@ -71,7 +71,7 @@ A configuration file only declares things. While it loads, `coxia.exec`, `coxia.
 
 ## Configuration reference
 
-A file can contain the calls below. Names must be unique across all loaded files, and an env and a service cannot share one.
+A file can contain the calls below. Names must be unique across all loaded files, and no two of an env, a rule and a service can share one.
 
 ### env
 
@@ -97,7 +97,7 @@ Process keys:
 
 | Key | Meaning |
 | --- | --- |
-| `path` | Working directory. Required. Relative paths resolve against the directory of the file that declares the env. `~` is expanded. |
+| `path` | Working directory. Required. Relative paths resolve against the directory of the file that declares the env, or, for a rule's instance, against the matched directory. `~` is expanded. |
 | `run` | Shell command. Required. |
 | `runner` | Runner for this process. Order of precedence: process, env, `settings`, then `background`. |
 | `vars` | Environment variables, as a table or a function. These override the env's `vars`. |
@@ -117,13 +117,35 @@ A `vars` function receives one table. It holds the exports of each required serv
 
 A contribution `{ use = "other-env" }` makes this env use the service as configured by another env's contribution instead of declaring its own. The other env must be running already.
 
+### rule
+
+```lua
+rule "kc-theme" {
+  applies = { "~/code/*-keycloak" },
+  env = function(m)
+    return {
+      requires = { "keycloak" },
+      processes = { theme = { path = ".", run = "npm run watch" } },
+    }
+  end,
+}
+```
+
+A rule makes an env, called an instance, for the directory you run Coxia in. When the current directory or one of its parents matches `applies`, Coxia takes the nearest matching directory and calls `env(m)` with `m = { dir = "<that directory, absolute and canonical>", name = "<its last path component>" }`. The table it returns is checked like the body of `env "..." { ... }`, except that it cannot set `applies`. Relative paths in it, such as a process `path`, resolve against `m.dir`.
+
+The instance is named `<rule>:<slug>`. The slug is `m.name` in lowercase, with every character outside `[a-z0-9._-]` replaced by `-`, and an `x` in front when it does not start with a letter or digit. From `~/code/shop-keycloak/src`, the rule above makes `kc-theme:shop-keycloak`. An instance works like any env with `up`, `down`, `status`, `logs`, `reset` and snapshots, and it applies anywhere inside its directory. When the current directory matches both envs and rules, all of them are candidates for the prompt described under Commands.
+
+Coxia remembers every instance it brings up in `instances.json` in the state directory: its name, the rule and the canonical directory. The entry stays after `down`, so `coxia list`, `status`, `down`, `up <instance>` and the snapshot commands find the instance from any directory. Coxia does not scan the disk for directories a rule could match, so an instance you never ran `up` for is unknown: `coxia up <rule>:<slug>` for it fails and says to run `coxia up` from inside that directory once. An entry that has no state (the instance is down) is dropped the next time Coxia loads and finds its directory gone, its rule no longer declared, or the rule no longer matching the directory. An instance that is running keeps its entry, and `down` still works for it from the recorded state even when its rule was removed. An instance whose rule is no longer declared is forgotten after its `down`, as long as every config file loaded (an untrusted file that was skipped could still declare the rule, so then the entry stays). A damaged `instances.json` is ignored with a warning, and `coxia up` for an instance refuses to overwrite it until you fix or delete it.
+
+Rule names match `[a-z0-9][a-z0-9._-]*` (no `:`). `env(m)` runs while the configuration loads. It returns the env table and nothing more: it cannot call the `coxia` functions that touch the system (such as `coxia.exec`), and it cannot call `env`, `rule`, `service`, `include` or any other declaration. An error in it is a configuration error (exit 2) that names the rule, its file and the matched directory. An env whose name starts with `<rule>:` is a configuration error, because that prefix belongs to the rule's instances. So is an instance that maps to the same compose project and tmux session as an env. `requires` cannot name a rule or an instance.
+
 ### service
 
 ```lua
 service "name" { kind = "postgres", shared = true, keep = true, ...options }
 ```
 
-`kind` is required and must be provided by a plugin. `shared` runs one container for every env that requires the service, in the `<prefix>-shared` compose project. Without it, each env that requires the service gets its own container. `keep` (only meaningful with `shared`) leaves the container running after the last env using it goes down. The remaining keys are the kind's options. Service names match `[a-zA-Z0-9._-]+`.
+`kind` is required and must be provided by a plugin. `shared` runs one container for every env that requires the service, in the `<prefix>-shared` compose project. Without it, each env that requires the service gets its own container. `keep` (only meaningful with `shared`) leaves the container running after the last env using it goes down. The remaining keys are the kind's options. Service names match `[a-zA-Z0-9][a-zA-Z0-9._-]*`.
 
 ### settings
 
@@ -149,7 +171,7 @@ format "name" {
 }
 ```
 
-Selected with `coxia list --format name`. `envs` is a list of `{ name, groups, running, here, live }`. `live` is true when a host process of the env is alive, or when the env has state and runs only containers.
+Selected with `coxia list --format name`. `envs` is a list of `{ name, groups, running, here, rule, live }`. `rule` is the name of the rule an instance comes from, `nil` for other envs. `live` is true when a host process of the env is alive, or when the env has state and runs only containers.
 
 ### command
 
@@ -188,19 +210,26 @@ Read-only commands (`list`, `status`, `logs`, `exclude`, plugin commands) and `d
 
 Every command accepts `-h`/`--help`. `coxia --version` prints the version. `coxia` with no arguments prints the help and exits with code 2.
 
-Commands that take an `ENV` pick the env this way when you omit it: the envs whose `applies` match the current directory. One match is used. Several matches open a numbered prompt when stdin is a terminal, and otherwise fail with the candidates listed. No match fails.
+Commands that take an `ENV` pick the env this way when you omit it: the envs whose `applies` match the current directory, plus the instances that rules make here. One match is used. Several matches open a numbered prompt when stdin is a terminal, and otherwise fail with the candidates listed. No match fails.
 
 | Command | What it does |
 | --- | --- |
 | `coxia up [ENV] [--json]` | Starts the env and everything it requires, in dependency order, and waits for readiness. It prints one line per process or service, then plugin summary lines and a `logs:` hint. Ctrl-C stops the start-up and leaves what already started running. If `up` is still waiting for another coxia to release a lock, Ctrl-C ends it right away and nothing starts. |
 | `coxia down [ENV] [--force] [--json]` | Stops the env's processes in reverse start order and its containers (containers are stopped, not removed, so data volumes survive). Envs that required this env are stopped first only with `--force`; without it Coxia refuses. Envs that were started only to serve this one stop with it. Shared containers stay while another env still uses them or `keep` is set, and `down` says so. `down` works from what `up` recorded in the state, so it still stops an env whose config changed, is no longer trusted or does not load. Without `ENV`, when the config does not load or no env applies here, it exits 2 and lists the envs that have state. |
+| `coxia reset [ENV] [--service NAME]... [--force] [--yes] [--json]` | Deletes the data the env owns in its services and brings it up again, clean: the processes stop, the containers keep running (or start), each kind's `reset` deletes the data, then `up` runs as usual, so `apply` creates it again and seeds run again. Only contributions the env owns are reset, never a `{ use = ... }` contribution and never the data of the envs it requires. `--service` (repeatable) limits the reset to those services; naming one the env does not own, or whose kind has no `reset`, exits 2. Without it, owned contributions whose kind has no `reset` are listed as skipped. In a terminal it lists what it will delete and asks `[y/N]`; without a terminal `--yes` is required, otherwise it exits 2. It refuses while a running env requires this one or uses its data on a service being reset, and names it; `--force` stops those envs first and does not bring them back up. An env that was down is left up. The output is the `up` output plus `reset: <service> (<name>)` lines. |
+| `coxia snapshot save [NAME] [--env ENV] [--force] [--json]` | Saves the data the env owns into a snapshot. Each owned contribution whose kind has `snapshot` writes its data into a folder Coxia creates for that service. The env's services must be up and ready, otherwise it exits 1 and tells you to run `coxia up`. Processes keep running. `NAME` matches `[a-z0-9][a-z0-9._-]*` and defaults to the local time, `YYYYMMDD-HHMMSS`. A name that already exists exits 2 unless you pass `--force`, which replaces it once the new snapshot is complete. `{ use = ... }` contributions and kinds without `snapshot` are listed as skipped. If a kind fails, the new snapshot is deleted and an existing one with that name stays as it was. |
+| `coxia snapshot restore NAME [--env ENV] [--force] [--yes] [--json]` | Puts a snapshot's data back and brings the env up again. It follows `reset`: the same confirmation (`--yes` without a terminal), the same refusal while another running env depends on the data (`--force` stops it), the processes stop, the services become ready, each kind's `restore` replaces the data, then `up` goes on as usual. If the env no longer owns a service in the snapshot, or that service's kind or owned name changed, it exits 1 before touching anything. The output is the `up` output plus `restored: <service> (<name>)` lines. |
+| `coxia snapshot list [--env ENV] [--json]` | Lists the env's snapshots, oldest first: name, local creation time, services and size. Sizes below 1 KiB print as bytes (`512 B`), larger ones in KiB, MiB, GiB or TiB, with one decimal below 10 (`3.4 MiB`) and none from 10 up (`12 KiB`). |
+| `coxia snapshot rm NAME [--env ENV] [--json]` | Deletes a snapshot without asking. A name that does not exist exits 2. |
 | `coxia status [ENV] [--json]` | Shows each process and service of every env with state, or of one env. It prints nothing when nothing has been started. |
 | `coxia logs [NAMES...] [--env ENV] [-f] [--except NAMES] [--since DURATION] [--grep TEXT] [--timestamps] [--json]` | Merges the logs of processes and containers. `NAMES` are process names, service names or views; with none, the env's `logs.default` or everything. `--except` takes one name per flag or a comma list. `--since` takes `<n>s`, `<n>m`, `<n>h` or `<n>d`; lines without a timestamp always pass. `--grep` is a plain substring. `--timestamps` adds local `HH:MM:SS.mmm`. `-f` follows. The command works after `down` or a crash. |
-| `coxia list [GROUP] [--here] [--format NAME] [--json]` | Lists env names. `--here` keeps envs that apply to the current directory. `--format` renders through a format and cannot be combined with `--json`. |
+| `coxia list [GROUP] [--here] [--format NAME] [--json]` | Lists env names. An instance is followed by `  (rule <name>)`. `--here` keeps envs that apply to the current directory. `--format` renders through a format and cannot be combined with `--json`. |
 | `coxia plugins [--json]` | Lists loaded plugins and what each provides. |
 | `coxia exclude [--json]` | Adds `.coxia.lua` and the env files of this repository's processes to its `.git/info/exclude`, and prints what it added. Exits 2 outside a git repository. |
 | `coxia allow [PATH] [--json]` | Trusts a `.coxia.lua` (default: the nearest one above the current directory). Exits 2 when the file does not exist. |
 | `coxia deny [PATH] [--json]` | Withdraws that trust. |
+
+Service commands: a service whose kind declares `commands` is run as `coxia <service> <command> [ARGS...] [--env ENV]`. `--env` can go anywhere after the service name and may be given once; without it the env comes from the current directory, as above. The env must list the service in `requires`, and a `{ use = "other" }` contribution is followed, so the command acts on the service of the env it points to. A service with commands cannot be named like a built-in subcommand or the first word of a plugin command. They appear under "Service commands" in `coxia --help`.
 
 Every `--json` output is a single JSON document with `"version": 1`, except `logs --json`, which prints one document per line. Shapes are in [docs/json-output.md](docs/json-output.md).
 
@@ -209,7 +238,7 @@ Every `--json` output is a single JSON document with `"version": 1`, except `log
 | Code | Meaning |
 | --- | --- |
 | 0 | Success. |
-| 1 | The command ran and failed: a process or container did not become ready, a plugin function raised an error, a hook failed, an I/O error. |
+| 1 | The command ran and failed: a process or container did not become ready, a plugin function raised an error, a hook failed, an I/O error. Also a `reset` or `snapshot restore` you answer `n` to at the prompt: it prints `cancelled, nothing was reset` (or `restored`) and exits 1, so a script can tell nothing happened. |
 | 2 | Bad usage or bad configuration: unknown env or flag, an invalid or untrusted config file, a plugin that fails to load, a tracked env file. |
 
 Coxia writes errors to stderr, prefixed with `coxia:`.
@@ -267,9 +296,19 @@ Contribution keys (exactly one of `database` or `use`):
 
 Exports: `host`, `port`, `database`, `user`, `password`, `url` (`postgres://...`, percent-encoded), `jdbc_url`.
 
+Reset: `coxia reset` drops the env's database (`drop database ... with (force)`, which ends open connections), keeps the role, and forgets the seed hashes, so the next `up` creates the database again and runs the seeds again.
+
+Snapshots: `coxia snapshot save` runs `pg_dump --format=custom` on the env's database and keeps the dump in the snapshot, together with the seed hashes. `coxia snapshot restore` creates the role if it is missing, drops and recreates the database (open connections are ended), loads the dump with `pg_restore --no-owner --role=<user>` so the env's role owns every object, and writes the saved seed hashes back. The next `up` then runs only the seeds whose files changed since the save. A failing `pg_dump` or `pg_restore` fails the command with its error output, passwords removed.
+
+Command: `coxia <service> psql [psql args...] [--env ENV]` opens `psql` inside the container as the env's role, connected to its database, with your terminal attached. Extra arguments go to `psql`, so `coxia postgres psql -c 'select 1'` works. A non-zero exit from `psql` makes the command fail with exit code 1.
+
 ### keycloak
 
 This service kind runs Keycloak in `start-dev` mode and keeps one realm matching your declaration. Running `up` again applies the declaration to an existing realm without removing what you did not declare.
+
+Reset: `coxia reset` deletes the env's realm and `apply` creates it again from the declaration. Users, clients and groups you added by hand are gone and every user id changes; the summary says so once (`note: user ids changed (realm recreated)`).
+
+Snapshots: this kind has no `snapshot`, so `coxia snapshot save` skips it and `coxia snapshot restore` leaves the realm as it is now. If you restore a snapshot taken before a `coxia reset` recreated the realm, rows in your database that point at Keycloak user ids still hold the old ids, and those users no longer exist.
 
 Service options: `port` (default 8080) and `management_port` (default 9000), both published on 127.0.0.1 only, `image` (default `quay.io/keycloak/keycloak:26.8.2`), `ready_timeout` (default 300 seconds). The admin password is generated once and kept in the plugin's state file, `plugins/keycloak.json`. If a data volume was created with a different password, `up` fails with the steps to reset it.
 
@@ -280,13 +319,60 @@ Contribution keys (exactly one of `realm` or `use`):
 | `realm` | Realm name. |
 | `roles` | Realm role names. |
 | `client_scopes` | List of `{ name, protocol?, include_in_token_scope?, mappers? }`. Each mapper is `{ name, type, config? }`. |
-| `clients` | List of `{ id, public?, direct_access?, redirect_uris?, web_origins?, default_scopes?, optional_scopes? }`. New clients are public with standard flow on. |
+| `clients` | List of `{ id, public?, direct_access?, redirect_uris?, web_origins?, default_scopes?, optional_scopes?, token_params?, secret?, roles?, service_account? }`. New clients are public with standard flow on. `token_params` only affects the `token` command, see below. |
 | `groups` | List of `{ name, roles?, children? }`, nested up to 8 levels. Names cannot contain `/`. |
 | `organizations` | List of `{ name, alias?, domains? }`. Declaring any turns organizations on for the realm. The alias defaults to a slug of the name. Keycloak 26.8 refuses to change the alias of an existing organization. |
-| `users` | List of `{ name, password, email?, first_name?, last_name?, roles?, groups?, organizations? }`. Names need at least 3 characters and are lowercased. A missing email or name gets a development default. `groups` entries are full paths such as `/tenant/admins`. |
+| `users` | List of `{ name, password, email?, first_name?, last_name?, roles?, client_roles?, groups?, organizations? }`. Names need at least 3 characters and are lowercased. A missing email or name gets a development default. `groups` entries are full paths such as `/tenant/admins`. |
+| `themes` | List of `{ jar, build?, cwd? }`: theme jars to install, see Themes below. |
+| `login_theme` | Login theme of the realm. Defaults to the only installed theme that has a `login` type. |
+| `account_theme` | Account console theme of the realm. |
+| `email_theme` | Email theme of the realm. |
 | `customize` | `function(kc)` called last. `kc.get(path)`, `kc.post(path, body)`, `kc.put(path, body)` and `kc.delete(path)` call the admin API and return `{ status, json, body }`. Paths are relative to `/admin/realms/<realm>` and are not confined to it. |
 
-Exports: `url`, `realm`, `issuer_uri`, `admin_url`. The `up` summary lists the declared users with their passwords.
+Exports: `url`, `realm`, `issuer_uri`, `admin_url`, `secrets`. The `up` summary lists the declared users with their passwords. When `themes` is set, it also prints `login: <url>/realms/<realm>/account`, a page that shows the realm's login.
+
+A confidential client (`public = false`) has a secret. Coxia uses the declared `secret`, or generates one the first time, and keeps it in `plugins/keycloak.json`. Every `up` sets that secret on the client, so it stays the same after `coxia reset` or after someone regenerates it in the admin console. Coxia keeps using the last secret when `secret` is removed from the declaration. Declaring `secret` on a public client is an error. A process reads the secrets from the `secrets` export, a table from client id to secret, for example `CLIENT_SECRET = s.keycloak.secrets["my-api"]`. Coxia never prints a client secret.
+
+A client with `service_account` can log in as itself through the client credentials grant. `service_account = { roles = { ... }, client_roles = { [client id] = { ... } } }` gives its service account user realm roles and client roles. Both keys are optional. Such a client is confidential, so `public = true` next to `service_account` is an error. `client_roles` can name the roles of built-in clients such as `realm-management`, or of declared clients, whose roles come from their `roles` list. Users accept `client_roles` in the same shape. Keycloak's Admin REST API answers 401 to tokens from a client without the built-in `kc-admin-api` client scope, so a client whose tokens call that API declares `default_scopes = { "kc-admin-api" }`.
+
+Themes: on every `up`, `apply` first runs each entry's `build` with `sh -c` in `cwd`. `cwd` defaults to the env's base directory, which for a rule instance is the matched directory. If `build` exits non-zero, `up` fails and shows the last 20 lines of its output, stdout and stderr together in the order they were printed. Then the plugin reads the jar and copies each `theme/<name>/` folder in it into the Keycloak container as `/opt/keycloak/themes/<name>`, replacing the old copy. A relative `jar` or `cwd` resolves against the base directory. A `jar` outside the folders Coxia may touch (the config directory, the state directory, every process `path` and every env's base directory) is refused. A theme name found in two jars of the same env is an error naming both jars. Keycloak in `start-dev` does not cache themes, so a changed theme shows up without a restart.
+
+If `login_theme` is not set and the jars hold exactly one theme with a `login` type, that theme becomes the realm's login theme. If they hold several, `up` fails and lists them. `login_theme`, `account_theme` and `email_theme` are applied on every `up`. A theme name Keycloak does not have fails `up` before the realm changes.
+
+A theme stays installed after `down`. A theme copied into the Keycloak container is lost when the container is recreated; running `coxia up` in the theme's repository installs it again. The plugin records which env last installed each theme name on each Keycloak service. If a running env installed the same name from a different jar, `up` fails, names that env, and asks you to give one of the themes another `themeName`. If that env is down, `up` replaces its theme.
+
+One rule covers a set of Keycloakify theme repositories:
+
+```lua
+local dv = "~/code/themes"
+
+rule "kc-theme" {
+  applies = { dv .. "/*-keycloak", dv .. "/*-keycloak-theme" },
+  env = function(m)
+    return {
+      requires = { "keycloak" },
+      keycloak = {
+        realm  = m.name,
+        themes = { {
+          build = "yarn build-keycloak-theme",
+          jar   = "dist_keycloak/keycloak-theme-for-kc-all-other-versions.jar",
+        } },
+        users  = { { name = "teste", password = "teste" } },
+      },
+    }
+  end,
+}
+```
+
+From inside `shop-keycloak`, `coxia up` builds the jar, starts the shared Keycloak if it is not running, creates the realm `shop-keycloak` with the theme as its login theme and a test user, and prints the account URL. Edit the theme and run `coxia up` again to see the change. `coxia down` leaves the shared Keycloak running for the envs that still use it.
+
+Each theme repository gets its own realm, so a product's login never depends on which theme repository ran `up` last. A product env that wants the theme in its own realm names it once a theme instance has installed it:
+
+```lua
+keycloak = { realm = "shop", login_theme = "keycloak-theme" },
+```
+
+Command: `coxia <service> token [<user>] [--client ID] [--param KEY=VALUE]... [--json] [--env ENV]` prints an access token, so `curl -H "Authorization: Bearer $(coxia keycloak token admin)" ...` works. With a user it uses the password grant with the password from `users`. Without one it uses the client credentials grant, which logs the client in as its service account. The request also sends the client's `token_params`, a table of extra form fields. Keycloak adds an optional client scope to a token only when the request names it, so a client whose application asks for organizations declares `token_params = { scope = "openid organization:*" }`. `--param KEY=VALUE` adds a field or replaces the one from `token_params`, and `--param KEY=` leaves it out. Neither can set `client_id`, `client_secret`, `grant_type`, `password` or `username`: Coxia sends those itself. The client is `--client ID`. Without the flag, a token for a user uses the only client with `direct_access = true`, and a token without a user uses the only client with `service_account`. With none or several such clients the command fails and says which key to set on one client or to pass `--client`. A confidential client sends the secret Coxia keeps for it. `--json` prints `{ "version": 1, "token": { ... } }` with the whole token response. Keycloak errors are shown with their `error_description`.
 
 ## Plugins and the Lua API
 

@@ -1,12 +1,14 @@
 local admin = require("keycloak.admin")
+local themes = require("keycloak.themes")
+local declaration = require("keycloak.declaration")
+local secrets = require("keycloak.secrets")
+local token = require("keycloak.token")
 
 local IMAGE = "quay.io/keycloak/keycloak:26.8.2"
 local DEFAULT_PORT = 8080
 local DEFAULT_MANAGEMENT_PORT = 9000
 local DEFAULT_READY_TIMEOUT = 300
 local ADMIN_USER = "admin"
-local PASSWORD_BYTES = 16
-local PASSWORD_COMMAND = "head -c " .. PASSWORD_BYTES .. " /dev/urandom | od -An -tx1 | tr -d ' \\n'"
 
 local schema = coxia.schema
 
@@ -22,54 +24,13 @@ local function url_of(svc)
   return "http://localhost:" .. port_of(svc)
 end
 
-local function generate_password()
-  local result = coxia.exec({ "sh", "-c", PASSWORD_COMMAND })
-  if result.code ~= 0 or #result.stdout ~= PASSWORD_BYTES * 2 then
-    error("keycloak: cannot generate a password from /dev/urandom")
-  end
-  return result.stdout
-end
-
 local function admin_password(svc, ctx)
-  local key = "admin:" .. svc.project
-  local existing = ctx.store:get(key)
-  if existing and existing ~= "" then
-    return existing
-  end
-  local fresh = generate_password()
-  ctx.store:set(key, fresh)
-  return fresh
+  return secrets.kept(ctx, "admin:" .. svc.project)
 end
 
 local function require_realm(svc, c, ctx)
   if not c or not c.realm then
     error("keycloak: env `" .. ctx.env .. "` needs `realm` or `use` for service `" .. svc.name .. "`")
-  end
-end
-
-local GROUP_KEYS = { name = true, roles = true, children = true }
-
-local function check_groups(groups, parent)
-  for index, group in ipairs(groups or {}) do
-    local label = (parent or "groups") .. "[" .. index .. "]"
-    if type(group) ~= "table" or type(group.name) ~= "string" then
-      error("keycloak: `" .. label .. "` needs a string `name`", 0)
-    end
-    for key in pairs(group) do
-      if not GROUP_KEYS[key] then
-        error("keycloak: `" .. label .. "` has an unknown key `" .. tostring(key) .. "`, accepted: children, name, roles", 0)
-      end
-    end
-    if group.name == "" or group.name:find("/", 1, true) then
-      error("keycloak: `" .. label .. ".name` cannot be empty or contain `/`", 0)
-    end
-    if group.roles ~= nil and type(group.roles) ~= "table" then
-      error("keycloak: `" .. label .. ".roles` must be a list of strings", 0)
-    end
-    if group.children ~= nil and type(group.children) ~= "table" then
-      error("keycloak: `" .. label .. ".children` must be a list of groups", 0)
-    end
-    check_groups(group.children, label .. ".children")
   end
 end
 
@@ -97,6 +58,10 @@ local function connect(svc, ctx)
     error(reset_message(svc, ctx), 0)
   end
   error("keycloak: cannot get an admin token: " .. failure.message, 0)
+end
+
+local function recreated_key(svc, c)
+  return "recreated:" .. svc.project .. ":" .. c.realm
 end
 
 local GROUP_DEPTH = 8
@@ -142,6 +107,10 @@ return coxia.plugin {
           web_origins = strings,
           default_scopes = strings,
           optional_scopes = strings,
+          token_params = "table?",
+          secret = "string?",
+          roles = strings,
+          service_account = schema.opt({ roles = strings, client_roles = "table?" }),
         })),
         groups = schema.opt(schema.list(group_schema(GROUP_DEPTH))),
         organizations = schema.opt(schema.list({
@@ -156,14 +125,31 @@ return coxia.plugin {
           first_name = "string?",
           last_name = "string?",
           roles = strings,
+          client_roles = "table?",
           groups = strings,
           organizations = strings,
         })),
+        themes = schema.opt(schema.list({ jar = "string", build = "string?", cwd = "string?" })),
+        login_theme = "string?",
+        account_theme = "string?",
+        email_theme = "string?",
         customize = "function?",
       },
       owns = function(c)
         return c.realm
       end,
+      commands = {
+        token = {
+          help = "Print an access token for a declared user, or for a service account without a user",
+          run = function(args, svc, c, ctx)
+            require_realm(svc, c, ctx)
+            declaration.check(c)
+            token.run(args, c, url_of(svc), function(client)
+              return secrets.confidential(client) and secrets.of(ctx, svc, c.realm, client) or nil
+            end)
+          end,
+        },
+      },
       fragment = function(svc, ctx)
         return {
           image = svc.options.image or IMAGE,
@@ -187,12 +173,25 @@ return coxia.plugin {
         }
         return response ~= nil and response.status == 200
       end,
+      reset = function(svc, c, ctx)
+        require_realm(svc, c, ctx)
+        local response = connect(svc, ctx).realm(c.realm).delete("")
+        if response.status ~= 404 and (response.status < 200 or response.status >= 300) then
+          error("keycloak: cannot delete realm `" .. c.realm .. "`: status " .. response.status, 0)
+        end
+        ctx.store:set(recreated_key(svc, c), true)
+      end,
       apply = function(svc, c, ctx)
         require_realm(svc, c, ctx)
-        check_groups(c.groups)
-        admin.check(c)
+        declaration.check(c)
+        local realm_themes = themes.realm_fields(c, themes.install(svc, c, ctx))
         local api = connect(svc, ctx)
-        admin.converge(api, c.realm, c)
+        admin.check_themes(api, realm_themes)
+        local client_secrets = secrets.all(ctx, svc, c)
+        local converged, err = pcall(admin.converge, api, c.realm, c, realm_themes, client_secrets)
+        if not converged then
+          error(secrets.scrub(tostring(err), client_secrets), 0)
+        end
         if c.customize then
           c.customize(api.realm(c.realm))
         end
@@ -205,17 +204,33 @@ return coxia.plugin {
           realm = c.realm,
           issuer_uri = url .. "/realms/" .. c.realm,
           admin_url = url .. "/admin/master/console/#/" .. c.realm,
+          secrets = secrets.all(ctx, svc, c),
         }
       end,
-      summary = function(svc, c)
-        if not c or not c.users or #c.users == 0 then
+      summary = function(svc, c, ctx)
+        if not c then
           return nil
         end
-        local parts = {}
-        for _, user in ipairs(c.users) do
-          parts[#parts + 1] = user.name .. "/" .. user.password
+        local lines = {}
+        if c.users and #c.users > 0 then
+          local parts = {}
+          for _, user in ipairs(c.users) do
+            parts[#parts + 1] = user.name .. "/" .. user.password
+          end
+          lines[#lines + 1] = "users: " .. table.concat(parts, " · ")
         end
-        return { "users: " .. table.concat(parts, " · ") }
+        if c.themes and c.realm then
+          lines[#lines + 1] = "login: " .. url_of(svc) .. "/realms/" .. c.realm .. "/account"
+        end
+        local key = recreated_key(svc, c)
+        if c.realm and ctx.store:get(key) then
+          lines[#lines + 1] = "note: user ids changed (realm recreated)"
+          ctx.store:set(key, false)
+        end
+        if #lines == 0 then
+          return nil
+        end
+        return lines
       end,
     },
   },

@@ -4,7 +4,8 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mlua::{LuaSerdeExt, Table, Value};
+use mlua::serde::SerializeOptions;
+use mlua::{Function, LuaSerdeExt, Table, Value};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -21,8 +22,10 @@ use crate::ready::wait_ready;
 use crate::state::{EnvState, NodeState, NodeStatus, StateError, StateStore, create_private_dir};
 
 use super::containers::{Holding, prune_holders};
-use super::runner::{Runners, plugin_context, runner_for};
-use super::types::{Failure, NodeReport, RunnerError};
+use super::data::{DataStep, owned_name};
+use super::kinds::{kind_args, set_snapshot_dir};
+use super::runner::{Runners, runner_for};
+use super::types::{Failure, NodeReport, ResetEntry, RunnerError};
 use super::vars::{self, Exports};
 
 const ALIVE_POLL: Duration = Duration::from_millis(200);
@@ -38,6 +41,8 @@ pub(super) struct Run<'a> {
     pub exports: RefCell<Exports>,
     pub next_order: Cell<u64>,
     pub cancel: watch::Receiver<bool>,
+    pub data: &'a DataStep,
+    pub data_entries: RefCell<Vec<ResetEntry>>,
 }
 
 fn now_ms() -> u64 {
@@ -54,6 +59,11 @@ fn service_report(name: &str) -> NodeReport {
         runner: None,
         url: None,
     }
+}
+
+fn step_function(def: &ServiceDef, kind: &KindImpl, name: &str) -> Result<Function, Failure> {
+    kind_function(kind, name)?
+        .ok_or_else(|| Failure::node(format!("kind `{}` has no {name}", def.kind)))
 }
 
 fn rotate_log(log: &Path) -> std::io::Result<()> {
@@ -180,13 +190,7 @@ impl Run<'_> {
         kind: &KindImpl,
         env: &str,
     ) -> Result<(Table, Table), Failure> {
-        let svc = self.app.lua.create_table()?;
-        svc.set("name", def.name.as_str())?;
-        svc.set("options", def.options.clone())?;
-        svc.set("project", project_name(def, env))?;
-        svc.set("shared", def.shared)?;
-        let ctx = plugin_context(self.app, self.store, &kind.plugin, Some(env))?;
-        Ok((svc, ctx))
+        Ok(kind_args(self.app, self.store, def, kind, env)?)
     }
 
     fn contribution(&self, env: &str, service: &str) -> Value {
@@ -466,6 +470,13 @@ impl Run<'_> {
         let (def, kind) = self.kind_of(service)?;
         let (svc, ctx) = self.kind_args(def, kind, env)?;
         let contribution = self.contribution(env, service);
+        if let Value::Table(table) = &contribution
+            && env == self.root
+            && self.data.selects(service)
+            && used_owner(table).is_none()
+        {
+            self.data_step(def, kind, (&svc, table, &ctx)).await?;
+        }
         if let (Some(apply), false) = (kind_function(kind, "apply")?, contribution.is_nil()) {
             let args = (svc.clone(), contribution.clone(), ctx.clone());
             call::<()>(&apply, &kind.plugin, "apply", args).await?;
@@ -485,6 +496,40 @@ impl Run<'_> {
             .borrow_mut()
             .insert((service.to_string(), env.to_string()), Value::Table(table));
         Ok(None)
+    }
+
+    async fn data_step(
+        &self,
+        def: &ServiceDef,
+        kind: &KindImpl,
+        (svc, c, ctx): (&Table, &Table, &Table),
+    ) -> Result<(), Failure> {
+        match self.data {
+            DataStep::None => return Ok(()),
+            DataStep::Reset { .. } => {
+                let reset = step_function(def, kind, "reset")?;
+                let args = (svc.clone(), c.clone(), ctx.clone());
+                call::<()>(&reset, &kind.plugin, "reset", args).await?;
+            }
+            DataStep::Restore(plan) => {
+                let restore = step_function(def, kind, "restore")?;
+                set_snapshot_dir(&self.app.lua, ctx, &plan.service_dir(&def.name)?)?;
+                let saved = &plan.manifest.services[&def.name].saved;
+                let options = SerializeOptions::new()
+                    .serialize_none_to_null(false)
+                    .serialize_unit_to_null(false);
+                let saved = self.app.lua.to_value_with(saved, options)?;
+                let args = (svc.clone(), c.clone(), ctx.clone(), saved);
+                call::<()>(&restore, &kind.plugin, "restore", args).await?;
+            }
+        }
+        let name = owned_name(kind, c, &self.root)?;
+        self.data_entries.borrow_mut().push(ResetEntry {
+            service: def.name.clone(),
+            kind: def.kind.clone(),
+            name,
+        });
+        Ok(())
     }
 
     async fn late(&self, service: &str, env: &str) -> Result<Option<NodeReport>, Failure> {

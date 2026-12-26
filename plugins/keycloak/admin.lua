@@ -183,27 +183,48 @@ local function array(list)
   return coxia.json.array(list)
 end
 
-local function ensure_realm(api, name, organizations)
+local THEME_KINDS = { "login", "account", "email" }
+
+local function theme_fields(themes)
+  local fields = {}
+  for _, kind in ipairs(THEME_KINDS) do
+    fields[kind .. "Theme"] = themes[kind]
+  end
+  return fields
+end
+
+local function ensure_realm(api, name, organizations, themes)
   api.scope = "realm"
   local path = "/admin/realms/" .. escape(name)
+  local fields = theme_fields(themes)
   local response = api.call("GET", path)
   if response.status == 404 then
-    api.must("POST", "/admin/realms", {
-      json = { realm = name, enabled = true, organizationsEnabled = organizations or nil },
-    })
+    fields.realm = name
+    fields.enabled = true
+    fields.organizationsEnabled = organizations or nil
+    api.must("POST", "/admin/realms", { json = fields })
     return
   end
   if response.status ~= 200 then
     error("keycloak: " .. describe(api.scope, "GET", path, response), 0)
   end
+  local changes = {}
   if organizations and not response.json.organizationsEnabled then
-    api.must("PUT", path, { json = { organizationsEnabled = true } })
+    changes.organizationsEnabled = true
+  end
+  for key, value in pairs(fields) do
+    if response.json[key] ~= value then
+      changes[key] = value
+    end
+  end
+  if next(changes) then
+    api.must("PUT", path, { json = changes })
   end
 end
 
-local function ensure_roles(api, base, roles)
+local function ensure_roles(api, base, roles, where)
   for _, role in ipairs(roles) do
-    api.scope = "roles[" .. role .. "]"
+    api.scope = where .. "[" .. role .. "]"
     local path = base .. "/roles/" .. escape(role)
     local response = api.call("GET", path)
     if response.status == 404 then
@@ -286,12 +307,17 @@ local function client_defaults()
   }
 end
 
-local function declared_client_fields(client)
+local function declared_client_fields(client, secret)
   local fields = { clientId = client.id }
+  fields.secret = secret
   fields.publicClient = client.public
   fields.directAccessGrantsEnabled = client.direct_access
   fields.redirectUris = client.redirect_uris and array(client.redirect_uris) or nil
   fields.webOrigins = client.web_origins and array(client.web_origins) or nil
+  if client.service_account then
+    fields.publicClient = false
+    fields.serviceAccountsEnabled = true
+  end
   return fields
 end
 
@@ -329,10 +355,10 @@ local function find_client(api, base, id)
   end
 end
 
-local function ensure_client(api, base, client)
+local function ensure_client(api, base, client, secret)
   local where = "clients[" .. client.id .. "]"
   api.scope = where
-  local declared = declared_client_fields(client)
+  local declared = declared_client_fields(client, secret)
   local found = find_client(api, base, client.id)
   if not found then
     api.must("POST", base .. "/clients", { json = overlay(client_defaults(), declared) })
@@ -343,6 +369,7 @@ local function ensure_client(api, base, client)
   local scopes = scopes_by_name(api, base)
   assign_scopes(api, base, found.id, "default", client.default_scopes, "optional", scopes, where .. ".default_scopes")
   assign_scopes(api, base, found.id, "optional", client.optional_scopes, "default", scopes, where .. ".optional_scopes")
+  ensure_roles(api, base .. "/clients/" .. found.id, client.roles or {}, where .. ".roles")
 end
 
 local function role_representations(api, base, roles, where)
@@ -361,21 +388,56 @@ local function role_representations(api, base, roles, where)
   return out
 end
 
-local function map_roles(api, base, target, roles, where)
+local function add_role_mappings(api, roles_base, mapping_path, roles, where)
   if not roles or #roles == 0 then
     return
   end
-  local path = target .. "/role-mappings/realm"
-  local have = names_of(api.must("GET", path).json)
+  local have = names_of(api.must("GET", mapping_path).json)
   local missing = {}
-  for _, role in ipairs(role_representations(api, base, roles, where)) do
+  for _, role in ipairs(role_representations(api, roles_base, roles, where)) do
     if not have[role.name] then
       missing[#missing + 1] = role
     end
   end
   if #missing > 0 then
-    api.must("POST", path, { json = array(missing) })
+    api.must("POST", mapping_path, { json = array(missing) })
   end
+end
+
+local function map_roles(api, base, target, roles, where)
+  add_role_mappings(api, base, target .. "/role-mappings/realm", roles, where)
+end
+
+local function map_client_roles(api, base, target, client_roles, where)
+  local ids = {}
+  for client_id in pairs(client_roles or {}) do
+    ids[#ids + 1] = client_id
+  end
+  table.sort(ids)
+  for _, client_id in ipairs(ids) do
+    local found = find_client(api, base, client_id)
+    if not found then
+      error("keycloak: " .. where .. "[" .. client_id .. "]: client `" .. client_id .. "` does not exist", 0)
+    end
+    local label = where .. "[" .. client_id .. "]"
+    add_role_mappings(
+      api,
+      base .. "/clients/" .. found.id,
+      target .. "/role-mappings/clients/" .. found.id,
+      client_roles[client_id],
+      label
+    )
+  end
+end
+
+local function map_service_account(api, base, client)
+  local where = "clients[" .. client.id .. "].service_account"
+  api.scope = where
+  local found = find_client(api, base, client.id)
+  local user = api.must("GET", base .. "/clients/" .. found.id .. "/service-account-user").json
+  local target = base .. "/users/" .. user.id
+  map_roles(api, base, target, client.service_account.roles, where .. ".roles")
+  map_client_roles(api, base, target, client.service_account.client_roles, where .. ".client_roles")
 end
 
 local function child_named(api, path, name)
@@ -593,6 +655,7 @@ local function converge_user(api, base, user, cache)
     json = { type = "password", value = user.password, temporary = false },
   })
   map_roles(api, base, base .. "/users/" .. found.id, user.roles, where .. ".roles")
+  map_client_roles(api, base, base .. "/users/" .. found.id, user.client_roles, where .. ".client_roles")
   join_groups(api, base, found.id, user.groups, cache, where .. ".groups")
   join_orgs(api, base, found.id, user.organizations, where .. ".organizations")
 end
@@ -604,15 +667,50 @@ function M.check(c)
   end
 end
 
-function M.converge(api, realm, c)
+function M.check_themes(api, themes)
+  if next(themes) == nil then
+    return
+  end
+  api.scope = nil
+  local available = (api.must("GET", "/admin/serverinfo").json or {}).themes or {}
+  for _, kind in ipairs(THEME_KINDS) do
+    local wanted = themes[kind]
+    if wanted and not names_of(available[kind])[wanted] then
+      local names = {}
+      for _, theme in ipairs(available[kind] or {}) do
+        names[#names + 1] = theme.name
+      end
+      table.sort(names)
+      error(
+        "keycloak: "
+          .. kind
+          .. "_theme: Keycloak has no "
+          .. kind
+          .. " theme `"
+          .. wanted
+          .. "` (it has: "
+          .. table.concat(names, ", ")
+          .. "); install it again with `coxia up` in the theme's repository",
+        0
+      )
+    end
+  end
+end
+
+function M.converge(api, realm, c, themes, secrets)
   local base = "/admin/realms/" .. escape(realm)
-  ensure_realm(api, realm, c.organizations ~= nil)
-  ensure_roles(api, base, c.roles or {})
+  ensure_realm(api, realm, c.organizations ~= nil, themes or {})
+  ensure_roles(api, base, c.roles or {}, "roles")
   for _, scope in ipairs(c.client_scopes or {}) do
     ensure_scope(api, base, scope)
   end
   for _, client in ipairs(c.clients or {}) do
-    ensure_client(api, base, client)
+    ensure_client(api, base, client, (secrets or {})[client.id])
+  end
+  for _, client in ipairs(c.clients or {}) do
+    if client.service_account then
+      map_service_account(api, base, client)
+    end
   end
   local paths = {}
   for _, group in ipairs(c.groups or {}) do

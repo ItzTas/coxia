@@ -179,8 +179,8 @@ fn list_json_shape() {
         serde_json::json!({
             "version": 1,
             "envs": [
-                { "name": "a", "groups": ["work"], "running": true, "here": false },
-                { "name": "b", "groups": ["play"], "running": false, "here": false },
+                { "name": "a", "groups": ["work"], "running": true, "here": false, "rule": null },
+                { "name": "b", "groups": ["play"], "running": false, "here": false, "rule": null },
             ]
         })
     );

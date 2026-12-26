@@ -7,7 +7,9 @@ mod api_json;
 mod api_log;
 mod api_proc;
 mod api_render;
+mod api_state;
 mod api_wait;
+mod api_zip;
 pub mod proc;
 #[cfg(test)]
 pub mod test_support;
@@ -55,6 +57,8 @@ pub fn new_runtime(paths: &Paths) -> mlua::Result<Lua> {
     coxia.set("fs", api_fs::install(&lua)?)?;
     coxia.set("hash", api_hash::install(&lua)?)?;
     coxia.set("compose", api_compose::install(&lua)?)?;
+    coxia.set("zip", api_zip::install(&lua)?)?;
+    coxia.set("state", api_state::install(&lua)?)?;
     coxia.set("schema", crate::schema::install(&lua)?)?;
     coxia.set(
         "plugin",

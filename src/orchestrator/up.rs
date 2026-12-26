@@ -15,6 +15,7 @@ use crate::lua::{Phase, set_phase};
 use crate::plugins::PluginError;
 use crate::state::{EnvSnapshot, EnvState, StateStore};
 
+use super::data::{UpOptions, clear_for_data};
 use super::hooks::{HookEvent, env_snapshot, run_after_hooks, run_hooks};
 use super::nodes::Run;
 use super::runner::Runners;
@@ -171,7 +172,7 @@ fn first_order(states: &BTreeMap<String, EnvState>) -> u64 {
         .map_or(1, |last| last + 1)
 }
 
-pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
+pub async fn up(app: &App, env: &str, options: &UpOptions) -> Result<UpReport, UpError> {
     set_phase(&app.lua, Phase::Running);
     let graph = Graph::build(app, env)?;
     let snapshots = snapshots(app, &graph)?;
@@ -186,6 +187,14 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
         true => Some(store.lock_shared()?),
         false => None,
     };
+    let origins: Vec<_> = names
+        .iter()
+        .filter_map(|name| app.config.envs[name].rule.clone())
+        .collect();
+    store.record_instances(&origins)?;
+    if let Some(services) = options.data.services() {
+        clear_for_data(app, &store, env, &services).await?;
+    }
     let mut interrupt = signal(SignalKind::interrupt()).map_err(UpError::Signal)?;
     let brought = brought_up(app, &store, &graph, env).await?;
     for name in &brought {
@@ -201,6 +210,8 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
         states: RefCell::new(states),
         exports: RefCell::new(BTreeMap::new()),
         cancel: cancel_rx,
+        data: &options.data,
+        data_entries: RefCell::new(Vec::new()),
     };
 
     let order = graph.order();
@@ -300,10 +311,13 @@ pub async fn up(app: &App, env: &str) -> Result<UpReport, UpError> {
         .collect();
     let hook_failures = run_after_hooks(app, &store, HookEvent::AfterUp, &brought).await;
     let nodes = order.iter().filter_map(|id| reports.remove(id)).collect();
+    let mut data = run.data_entries.take();
+    data.sort_by(|left, right| left.service.cmp(&right.service));
     Ok(UpReport {
         env: env.to_string(),
         nodes,
         summary,
+        data,
         hook_failures,
     })
 }

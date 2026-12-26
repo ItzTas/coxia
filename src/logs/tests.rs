@@ -24,6 +24,8 @@ fn env(names: &[&str], logs: LogsDef) -> EnvDef {
     EnvDef {
         name: "e".into(),
         origin: PathBuf::new(),
+        base_dir: PathBuf::new(),
+        rule: None,
         applies: Vec::new(),
         groups: Vec::new(),
         requires: Vec::new(),

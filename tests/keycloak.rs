@@ -1,6 +1,6 @@
 mod common;
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Output, Stdio};
 
@@ -9,6 +9,7 @@ use common::Sandbox;
 use serde_json::Value;
 
 const USER_PASSWORD: &str = "dev-pass-1";
+const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
@@ -47,6 +48,37 @@ fn payload_of(token: &str) -> Value {
         .decode(part)
         .expect("base64url payload");
     serde_json::from_slice(&bytes).expect("json payload")
+}
+
+fn organizations_in(claims: &Value) -> Vec<String> {
+    match &claims["organization"] {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(String::from))
+            .collect(),
+        Value::Object(map) => map.keys().cloned().collect(),
+        Value::Null => Vec::new(),
+        other => panic!("unexpected organization claim: {other}"),
+    }
+}
+
+fn role_names(value: &Value) -> Vec<String> {
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item["name"].as_str().map(String::from))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn scopes_in(claims: &Value) -> Vec<String> {
+    claims["scope"]
+        .as_str()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(String::from)
+        .collect()
 }
 
 struct Stack {
@@ -101,11 +133,99 @@ impl Stack {
     }
 
     fn config(&self, body: &str) {
+        self.service_config("", body);
+    }
+
+    fn shared_config(&self, body: &str) {
+        self.service_config("shared = true, ", body);
+    }
+
+    fn service_config(&self, extra: &str, body: &str) {
         self.sandbox.write_config(&format!(
-            r#"service "kc" {{ kind = "keycloak", port = {}, management_port = {} }}
+            r#"service "kc" {{ kind = "keycloak", {extra}port = {}, management_port = {} }}
 {body}"#,
             self.port, self.management_port
         ));
+    }
+
+    fn config_dir(&self) -> std::path::PathBuf {
+        self.sandbox.dir.path().join("config/coxia")
+    }
+
+    fn write_theme_jar(&self, name: &str, marker: &str) {
+        std::fs::create_dir_all(self.config_dir()).expect("create config dir");
+        let file = std::fs::File::create(self.config_dir().join(name)).expect("create jar");
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        let entries = [
+            (
+                "theme/coxtest/login/theme.properties",
+                "parent=keycloak.v2\n".to_string(),
+            ),
+            (
+                "theme/coxtest/login/messages/messages_en.properties",
+                format!("loginAccountTitle={marker}\n"),
+            ),
+        ];
+        for (entry, content) in entries {
+            writer.start_file(entry, options).expect("start jar entry");
+            writer
+                .write_all(content.as_bytes())
+                .expect("write jar entry");
+        }
+        writer.finish().expect("finish jar");
+    }
+
+    fn login_page(&self, realm: &str) -> String {
+        self.login_page_on(&self.url(), realm)
+    }
+
+    fn login_page_on(&self, server: &str, realm: &str) -> String {
+        let base = format!("{server}/realms/{realm}");
+        let mut url = reqwest::Url::parse(&format!("{base}/protocol/openid-connect/auth")).unwrap();
+        url.query_pairs_mut().extend_pairs([
+            ("client_id", "account-console"),
+            ("response_type", "code"),
+            ("scope", "openid"),
+            ("redirect_uri", &format!("{base}/account/")),
+            ("code_challenge", PKCE_CHALLENGE),
+            ("code_challenge_method", "S256"),
+        ]);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            client()
+                .get(url)
+                .send()
+                .await
+                .expect("login page request")
+                .text()
+                .await
+                .expect("login page body")
+        })
+    }
+
+    fn started_at(&self, env: &str) -> String {
+        let project = self.project(env);
+        let file = self.state_dir().join(format!("compose/{project}.json"));
+        let ps = Command::new("docker")
+            .args(["compose", "-p", &project, "-f"])
+            .arg(file)
+            .args(["ps", "-q", "kc"])
+            .current_dir(self.sandbox.dir.path())
+            .stderr(Stdio::null())
+            .output()
+            .expect("run docker compose ps");
+        let id = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+        assert!(!id.is_empty(), "no kc container in {project}");
+        let inspect = Command::new("docker")
+            .args(["inspect", "--format", "{{.State.StartedAt}}", &id])
+            .stderr(Stdio::null())
+            .output()
+            .expect("run docker inspect");
+        String::from_utf8_lossy(&inspect.stdout).trim().to_string()
     }
 
     fn env_block(&self, env: &str, contribution: &str) -> String {
@@ -122,6 +242,52 @@ impl Stack {
 }}"#,
             path = self.sandbox.dir.path().display()
         )
+    }
+
+    fn env_block_exporting(
+        &self,
+        env: &str,
+        contribution: &str,
+        fields: &[(&str, &str)],
+    ) -> String {
+        let echo = fields
+            .iter()
+            .map(|(key, _)| format!("{key}=${}", key.to_uppercase()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let vars = fields
+            .iter()
+            .map(|(key, field)| format!("{} = s.kc.{field}", key.to_uppercase()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let first = fields.first().map_or("x", |(key, _)| key);
+        format!(
+            r#"env "{env}" {{
+  requires = {{ "kc" }},
+  kc = {{ {contribution} }},
+  processes = {{ show = {{
+    path = "{path}",
+    run = "echo {echo}; sleep 300",
+    ready = {{ log = "{first}=", timeout = 20 }},
+    vars = function(s) return {{ {vars} }} end,
+  }} }},
+}}"#,
+            path = self.sandbox.dir.path().display()
+        )
+    }
+
+    fn client_uuid(&self, env: &str, realm: &str, client_id: &str) -> String {
+        let found = self.admin_get(env, &format!("/{realm}/clients?clientId={client_id}"));
+        found[0]["id"].as_str().expect("a client id").to_string()
+    }
+
+    fn client_secret(&self, env: &str, realm: &str, client_id: &str) -> String {
+        let uuid = self.client_uuid(env, realm, client_id);
+        let secret = self.admin_get(env, &format!("/{realm}/clients/{uuid}/client-secret"));
+        secret["value"]
+            .as_str()
+            .expect("a client secret")
+            .to_string()
     }
 
     fn log(&self, env: &str) -> String {
@@ -157,6 +323,26 @@ impl Stack {
                 .status()
         });
         assert!(status.is_success(), "PUT {path}: {status}");
+    }
+
+    fn admin_post(&self, env: &str, path: &str, body: &Value) {
+        let token = self.admin_token(env);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let status = rt.block_on(async {
+            client()
+                .post(format!("{}/admin/realms{path}", self.url()))
+                .bearer_auth(token)
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .expect("admin request")
+                .status()
+        });
+        assert!(status.is_success(), "POST {path}: {status}");
     }
 
     fn admin_token(&self, env: &str) -> String {
@@ -214,6 +400,23 @@ impl Stack {
         })
     }
 
+    fn status_with_token(&self, path: &str, token: &str) -> u16 {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            client()
+                .get(format!("{}{path}", self.url()))
+                .bearer_auth(token)
+                .send()
+                .await
+                .expect("request with token")
+                .status()
+                .as_u16()
+        })
+    }
+
     fn password_grant(
         &self,
         realm: &str,
@@ -257,9 +460,15 @@ impl Drop for Stack {
     fn drop(&mut self) {
         let vars = [("COXIA_COMPOSE_PREFIX", self.prefix.as_str())];
         common::stop_host_processes(&self.sandbox, &self.envs, &vars);
-        for env in &self.envs {
+        let shared = format!("{}-shared", self.prefix);
+        for project in self
+            .envs
+            .iter()
+            .map(|env| self.project(env))
+            .chain([shared])
+        {
             let _ = Command::new("docker")
-                .args(["compose", "-p", &self.project(env), "down", "-v"])
+                .args(["compose", "-p", &project, "down", "-v"])
                 .arg("--remove-orphans")
                 .current_dir(self.sandbox.dir.path())
                 .stdout(Stdio::null())
@@ -285,17 +494,72 @@ const FULL_REALM: &str = r#"
     direct_access = true,
     default_scopes = { "groups" },
     optional_scopes = { "organization" },
-  } },
+  }, {
+    id = "worker",
+    service_account = { roles = { "PLATFORM_ADMIN" }, client_roles = { app = { "reader" } } },
+  }, { id = "app", roles = { "reader" } } },
   groups = { { name = "acme", children = { { name = "gestor" } } } },
   organizations = { { name = "acme", domains = { "acme.test" } } },
   users = { {
     name = "usr",
     password = "dev-pass-1",
     roles = { "PLATFORM_ADMIN" },
+    client_roles = { app = { "reader" } },
     groups = { "/acme/gestor" },
     organizations = { "acme" },
   } },
 "#;
+
+#[test]
+#[ignore]
+fn declared_client_roles_reach_service_accounts_and_users() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t",
+  roles = { "platform" },
+  clients = {
+    { id = "worker", service_account = {
+      roles = { "platform" },
+      client_roles = { app = { "reader" }, ["realm-management"] = { "view-users" } },
+    } },
+    { id = "app", roles = { "reader" } },
+  },
+  users = { { name = "usr", password = "dev-pass-1", client_roles = { app = { "reader" } } } },"#,
+    ));
+    stack.up_ok("a");
+
+    let worker = stack.client_uuid("a", "t", "worker");
+    let client = stack.admin_get("a", &format!("/t/clients/{worker}"));
+    assert_eq!(client["publicClient"], false);
+    assert_eq!(client["serviceAccountsEnabled"], true);
+    let account = stack.admin_get("a", &format!("/t/clients/{worker}/service-account-user"));
+    let mappings = stack.admin_get(
+        "a",
+        &format!("/t/users/{}/role-mappings", account["id"].as_str().unwrap()),
+    );
+    assert!(
+        role_names(&mappings["realmMappings"]).contains(&"platform".to_string()),
+        "{mappings}"
+    );
+    assert!(
+        role_names(&mappings["clientMappings"]["app"]["mappings"]).contains(&"reader".to_string()),
+        "{mappings}"
+    );
+    assert!(
+        role_names(&mappings["clientMappings"]["realm-management"]["mappings"])
+            .contains(&"view-users".to_string()),
+        "{mappings}"
+    );
+    let user = stack.admin_get(
+        "a",
+        &format!("/t/users/{}/role-mappings", stack.user_id("a", "t", "usr")),
+    );
+    assert!(
+        role_names(&user["clientMappings"]["app"]["mappings"]).contains(&"reader".to_string()),
+        "{user}"
+    );
+}
 
 #[test]
 #[ignore]
@@ -321,14 +585,7 @@ fn token_has_roles_groups_and_organization() {
             .unwrap()
             .contains(&Value::from("/acme/gestor"))
     );
-    let organizations = match &claims["organization"] {
-        Value::Array(items) => items
-            .iter()
-            .filter_map(|item| item.as_str().map(String::from))
-            .collect::<Vec<_>>(),
-        Value::Object(map) => map.keys().cloned().collect(),
-        other => panic!("unexpected organization claim: {other}"),
-    };
+    let organizations = organizations_in(&claims);
     assert!(
         organizations.contains(&"acme".to_string()),
         "{organizations:?}"
@@ -427,6 +684,11 @@ fn apply_twice_changes_nothing() {
         ),
     );
     assert_eq!(members.as_array().unwrap().len(), 1);
+    let app = stack.client_uuid("a", "t", "app");
+    assert_eq!(
+        role_names(&stack.admin_get("a", &format!("/t/clients/{app}/roles"))),
+        ["reader"]
+    );
 }
 
 #[test]
@@ -472,15 +734,26 @@ fn customize_runs_with_admin_client() {
 #[ignore]
 fn use_reuses_owner_realm() {
     let stack = Stack::new(&["a", "b"]);
-    let a = stack.env_block("a", r#"realm = "shared""#);
+    let fields = [
+        ("url", "url"),
+        ("realm", "realm"),
+        ("issuer", "issuer_uri"),
+        ("admin", "admin_url"),
+        ("w", "secrets.w"),
+    ];
+    let a = stack.env_block_exporting(
+        "a",
+        r#"realm = "shared", clients = { { id = "w", service_account = {} } },"#,
+        &fields,
+    );
     let b = stack
-        .env_block("b", r#"use = "a""#)
+        .env_block_exporting("b", r#"use = "a""#, &fields)
         .replace(r#"requires = { "kc" }"#, r#"requires = { "a", "kc" }"#);
     stack.config(&format!("{a}\n{b}"));
     stack.up_ok("a");
     stack.up_ok("b");
 
-    for key in ["url", "realm", "issuer", "admin"] {
+    for key in ["url", "realm", "issuer", "admin", "w"] {
         assert_eq!(stack.exported("a", key), stack.exported("b", key), "{key}");
     }
     assert_eq!(
@@ -488,6 +761,11 @@ fn use_reuses_owner_realm() {
         format!("{}/realms/shared", stack.url())
     );
     assert_eq!(stack.exported("b", "realm"), "shared");
+
+    let out = stack.coxia(&["kc", "token", "--env", "b"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let claims = payload_of(String::from_utf8_lossy(&out.stdout).trim_end());
+    assert_eq!(claims["azp"], "w");
 }
 
 #[test]
@@ -540,6 +818,32 @@ fn unknown_references_name_the_key_and_the_status() {
         "{}",
         stderr(&out)
     );
+
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", clients = { { id = "w", service_account = { client_roles = { ghost = { "x" } } } } },"#,
+    ));
+    let out = stack.up("a");
+    assert_eq!(out.status.code(), Some(1));
+    let text = stderr(&out);
+    assert!(
+        text.contains("clients[w].service_account.client_roles[ghost]"),
+        "{text}"
+    );
+    assert!(text.contains("`ghost`"), "{text}");
+
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", users = { { name = "usr", password = "p", client_roles = { ["realm-management"] = { "nope" } } } },"#,
+    ));
+    let out = stack.up("a");
+    assert_eq!(out.status.code(), Some(1));
+    let text = stderr(&out);
+    assert!(
+        text.contains("users[usr].client_roles[realm-management]"),
+        "{text}"
+    );
+    assert!(text.contains("`nope`"), "{text}");
 }
 
 #[test]
@@ -726,4 +1030,384 @@ fn nested_group_children_are_validated_before_anything_starts() {
     let out = stack.up("a");
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     assert!(stderr(&out).contains("rolse"), "{}", stderr(&out));
+}
+
+const TOKEN_REALM: &str = r#"
+  realm = "t",
+  clients = { { id = "c", direct_access = true } },
+  users = { { name = "admin", password = "dev-pass-1" } },
+"#;
+
+#[test]
+#[ignore]
+fn client_secrets_are_kept_applied_and_exported() {
+    let stack = Stack::new(&["a"]);
+    let write = |secret: &str| {
+        let contribution = format!(
+            r#"realm = "t",
+  clients = {{
+    {{ id = "api", public = false, direct_access = true{secret} }},
+    {{ id = "job", public = false }},
+  }},
+  users = {{ {{ name = "usr", password = "dev-pass-1" }} }},"#
+        );
+        stack.config(&stack.env_block_exporting(
+            "a",
+            &contribution,
+            &[("api", "secrets.api"), ("job", "secrets.job")],
+        ));
+    };
+    write(r#", secret = "declared-secret""#);
+    stack.up_ok("a");
+
+    assert_eq!(stack.exported("a", "api"), "declared-secret");
+    let job = stack.exported("a", "job");
+    assert_eq!(job.len(), 32, "{job}");
+    assert!(job.chars().all(|c| c.is_ascii_hexdigit()), "{job}");
+    assert_eq!(stack.client_secret("a", "t", "api"), "declared-secret");
+    assert_eq!(stack.client_secret("a", "t", "job"), job);
+    let token = stack.coxia(&["kc", "token", "usr", "--env", "a"]);
+    assert!(token.status.success(), "{}", stderr(&token));
+    let again = stack.coxia(&["up", "a", "--json"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&again.stdout),
+        stderr(&again)
+    );
+    assert!(!printed.contains("declared-secret"), "{printed}");
+    assert!(!printed.contains(&job), "{printed}");
+
+    let uuid = stack.client_uuid("a", "t", "job");
+    stack.admin_post(
+        "a",
+        &format!("/t/clients/{uuid}/client-secret"),
+        &serde_json::json!({}),
+    );
+    assert_ne!(stack.client_secret("a", "t", "job"), job);
+    stack.up_ok("a");
+    assert_eq!(stack.client_secret("a", "t", "job"), job);
+
+    write(r#", secret = "declared-secret-2""#);
+    stack.up_ok("a");
+    assert_eq!(stack.client_secret("a", "t", "api"), "declared-secret-2");
+    write("");
+    stack.up_ok("a");
+    assert_eq!(stack.client_secret("a", "t", "api"), "declared-secret-2");
+
+    let reset = stack.coxia(&["reset", "a", "--yes"]);
+    assert!(reset.status.success(), "{}", stderr(&reset));
+    assert_eq!(stack.client_secret("a", "t", "job"), job);
+    assert_eq!(stack.client_secret("a", "t", "api"), "declared-secret-2");
+}
+
+#[test]
+#[ignore]
+fn token_is_issued_for_the_realm() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block("a", TOKEN_REALM));
+    stack.up_ok("a");
+
+    let out = stack.coxia(&["kc", "token", "admin", "--env", "a"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let printed = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(printed.trim_end().lines().count(), 1, "one line");
+    let claims = payload_of(printed.trim_end());
+    assert_eq!(
+        claims["iss"].as_str().unwrap(),
+        stack.exported("a", "issuer")
+    );
+}
+
+#[test]
+#[ignore]
+fn token_json_wraps_the_response() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block("a", TOKEN_REALM));
+    stack.up_ok("a");
+
+    let out = stack.coxia(&["kc", "token", "admin", "--json", "--env", "a"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["version"], 1);
+    assert!(doc["token"]["access_token"].is_string(), "{doc}");
+    assert!(doc["token"]["expires_in"].is_number(), "{doc}");
+}
+
+const ORG_TOKEN_REALM: &str = r#"
+  realm = "t",
+  clients = { {
+    id = "c",
+    direct_access = true,
+    optional_scopes = { "organization" },
+    token_params = { scope = "openid organization:*" },
+  } },
+  organizations = { { name = "acme", domains = { "acme.test" } } },
+  users = { { name = "usr", password = "dev-pass-1", organizations = { "acme" } } },
+"#;
+
+fn token_claims(stack: &Stack, flags: &[&str]) -> Value {
+    let args = [&["kc", "token", "usr", "--env", "a"][..], flags].concat();
+    let out = stack.coxia(&args);
+    assert!(out.status.success(), "{flags:?}: {}", stderr(&out));
+    payload_of(String::from_utf8_lossy(&out.stdout).trim_end())
+}
+
+#[test]
+#[ignore]
+fn token_params_go_into_the_request_and_param_flags_override_them() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block("a", ORG_TOKEN_REALM));
+    stack.up_ok("a");
+
+    let configured = token_claims(&stack, &[]);
+    assert!(
+        scopes_in(&configured).contains(&"organization:*".to_string()),
+        "{configured}"
+    );
+    assert_eq!(organizations_in(&configured), vec!["acme".to_string()]);
+
+    let replaced = token_claims(&stack, &["--param", "scope=openid"]);
+    assert!(
+        scopes_in(&replaced).contains(&"openid".to_string()),
+        "{replaced}"
+    );
+    assert!(organizations_in(&replaced).is_empty(), "{replaced}");
+
+    let removed = token_claims(&stack, &["--param", "scope="]);
+    assert!(
+        !scopes_in(&removed).contains(&"openid".to_string()),
+        "{removed}"
+    );
+}
+
+#[test]
+#[ignore]
+fn keycloak_reset_recreates_the_realm() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", clients = { { id = "c", direct_access = true } },
+  users = { { name = "usr", password = "dev-pass-1" } },"#,
+    ));
+    stack.up_ok("a");
+    stack.admin_post(
+        "a",
+        "/t/users",
+        &serde_json::json!({ "username": "stray", "enabled": true }),
+    );
+    assert!(
+        !stack
+            .admin_get("a", "/t/users?username=stray&exact=true")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let out = stack.coxia(&["reset", "a", "--yes"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stack
+            .admin_get("a", "/t/users?username=stray&exact=true")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let grant = stack.password_grant("t", "c", "usr", USER_PASSWORD, "openid");
+    assert!(grant["access_token"].is_string(), "{grant}");
+}
+
+const THEMED_REALM: &str = r#"realm = "t", themes = { { jar = "theme.jar" } }"#;
+
+#[test]
+#[ignore]
+fn theme_is_installed_and_shown_on_the_login_page() {
+    let stack = Stack::new(&["a"]);
+    stack.write_theme_jar("theme.jar", "COXIA-MARKER-1");
+    stack.config(&stack.env_block("a", THEMED_REALM));
+    let out = stack.up("a");
+    assert!(out.status.success(), "coxia up a: {}", stderr(&out));
+
+    let page = stack.login_page("t");
+    assert!(page.contains("COXIA-MARKER-1"), "{page}");
+    assert_eq!(stack.admin_get("a", "/t")["loginTheme"], "coxtest");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!("login: {}/realms/t/account", stack.url())),
+        "{stdout}"
+    );
+}
+
+#[test]
+#[ignore]
+fn changed_theme_shows_after_up_without_restart() {
+    let stack = Stack::new(&["a"]);
+    stack.write_theme_jar("theme.jar", "COXIA-MARKER-1");
+    stack.config(&stack.env_block("a", THEMED_REALM));
+    stack.up_ok("a");
+    let started = stack.started_at("a");
+
+    stack.write_theme_jar("theme.jar", "COXIA-MARKER-2");
+    stack.up_ok("a");
+
+    let page = stack.login_page("t");
+    assert!(page.contains("COXIA-MARKER-2"), "{page}");
+    assert_eq!(stack.started_at("a"), started);
+}
+
+#[test]
+#[ignore]
+fn unknown_login_theme_is_refused() {
+    let stack = Stack::new(&["a"]);
+    stack.write_theme_jar("theme.jar", "COXIA-MARKER-1");
+    stack.config(&stack.env_block("a", THEMED_REALM));
+    stack.up_ok("a");
+
+    stack.config(&stack.env_block("a", &format!(r#"{THEMED_REALM}, login_theme = "nope""#)));
+    let out = stack.up("a");
+
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("nope"), "{}", stderr(&out));
+    assert_eq!(stack.admin_get("a", "/t")["loginTheme"], "coxtest");
+}
+
+#[test]
+#[ignore]
+fn same_theme_name_from_a_running_env_conflicts() {
+    let stack = Stack::new(&["a", "b"]);
+    stack.write_theme_jar("a.jar", "COXIA-MARKER-A");
+    stack.write_theme_jar("b.jar", "COXIA-MARKER-B");
+    let a = stack.env_block("a", r#"realm = "ta", themes = { { jar = "a.jar" } }"#);
+    let b = stack.env_block("b", r#"realm = "tb", themes = { { jar = "b.jar" } }"#);
+    stack.shared_config(&format!("{a}\n{b}"));
+    stack.up_ok("a");
+
+    let out = stack.up("b");
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let text = stderr(&out);
+    let jar = stack.config_dir().join("a.jar");
+    assert!(
+        text.contains(&format!(
+            "theme coxtest is installed by running env a from {}; give one of them another themeName",
+            jar.display()
+        )),
+        "{text}"
+    );
+
+    let down = stack.coxia(&["down", "a"]);
+    assert!(down.status.success(), "coxia down a: {}", stderr(&down));
+    stack.up_ok("b");
+    let page = stack.login_page("tb");
+    assert!(page.contains("COXIA-MARKER-B"), "{page}");
+}
+
+#[test]
+#[ignore]
+fn build_failure_shows_output() {
+    let stack = Stack::new(&["a"]);
+    stack.write_theme_jar("theme.jar", "COXIA-MARKER-1");
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", themes = { { jar = "theme.jar", build = "echo boom >&2; echo after-boom; exit 3" } }"#,
+    ));
+    let out = stack.up("a");
+
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("boom\nafter-boom"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+#[ignore]
+fn same_theme_name_in_two_jars_of_one_env_is_refused() {
+    let stack = Stack::new(&["a"]);
+    stack.write_theme_jar("a.jar", "COXIA-MARKER-A");
+    stack.write_theme_jar("b.jar", "COXIA-MARKER-B");
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t", themes = { { jar = "a.jar" }, { jar = "b.jar" } }"#,
+    ));
+    let out = stack.up("a");
+
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let text = stderr(&out);
+    let dir = stack.config_dir();
+    for needle in [
+        "theme coxtest".to_string(),
+        dir.join("a.jar").display().to_string(),
+        dir.join("b.jar").display().to_string(),
+    ] {
+        assert!(text.contains(&needle), "{needle}: {text}");
+    }
+}
+
+#[test]
+#[ignore]
+fn same_theme_name_on_another_keycloak_service_does_not_conflict() {
+    let stack = Stack::new(&["a", "b"]);
+    let (port, management_port) = free_ports();
+    stack.write_theme_jar("a.jar", "COXIA-MARKER-A");
+    stack.write_theme_jar("b.jar", "COXIA-MARKER-B");
+    let a = stack.env_block("a", r#"realm = "ta", themes = { { jar = "a.jar" } }"#);
+    let b = stack
+        .env_block("b", r#"realm = "tb", themes = { { jar = "b.jar" } }"#)
+        .replace(r#"requires = { "kc" }"#, r#"requires = { "kc2" }"#)
+        .replace("  kc = {", "  kc2 = {")
+        .replace("s.kc.", "s.kc2.");
+    stack.shared_config(&format!(
+        r#"service "kc2" {{ kind = "keycloak", shared = true, port = {port}, management_port = {management_port} }}
+{a}
+{b}"#
+    ));
+    stack.up_ok("a");
+    stack.up_ok("b");
+
+    let page = stack.login_page_on(&format!("http://localhost:{port}"), "tb");
+    assert!(page.contains("COXIA-MARKER-B"), "{page}");
+    assert!(stack.login_page("ta").contains("COXIA-MARKER-A"));
+}
+
+#[test]
+#[ignore]
+fn service_account_tokens_carry_their_roles_and_reach_the_admin_api() {
+    let stack = Stack::new(&["a"]);
+    stack.config(&stack.env_block(
+        "a",
+        r#"realm = "t",
+  clients = { { id = "worker", default_scopes = { "kc-admin-api" }, service_account = {
+    client_roles = { ["realm-management"] = { "view-users" } },
+  } } },"#,
+    ));
+    stack.up_ok("a");
+
+    let out = stack.coxia(&["kc", "token", "--env", "a"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let token = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+    let claims = payload_of(&token);
+    assert!(
+        claims["resource_access"]["realm-management"]["roles"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("view-users")),
+        "{claims}"
+    );
+    assert!(
+        !scopes_in(&claims).contains(&"openid".to_string()),
+        "{claims}"
+    );
+    assert_eq!(
+        stack.status_with_token("/admin/realms/t/users", &token),
+        200
+    );
+
+    let scoped = stack.coxia(&["kc", "token", "--env", "a", "--param", "scope=openid"]);
+    assert!(scoped.status.success(), "{}", stderr(&scoped));
+    let claims = payload_of(String::from_utf8_lossy(&scoped.stdout).trim_end());
+    assert!(
+        scopes_in(&claims).contains(&"openid".to_string()),
+        "{claims}"
+    );
 }

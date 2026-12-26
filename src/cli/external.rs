@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use crate::app::{App, UntrustedMode};
 use crate::cli::AppArgs;
 use crate::cli::commands::list_cmd::warn_skipped;
+use crate::cli::service::{has_commands, service_cmd};
 use crate::error::Error;
 use crate::lua::{Phase, PrintTarget, set_phase, set_print_target};
 use crate::orchestrator::plugin_context;
@@ -57,6 +58,10 @@ pub async fn external_cmd(_app_args: &AppArgs, words: Vec<String>) -> Result<(),
     let cwd = std::env::current_dir()?;
     let app = App::load(cwd, UntrustedMode::Skip).await?;
     warn_skipped(&app);
+    if words.first().is_some_and(|first| has_commands(&app, first)) {
+        let service = words[0].clone();
+        return service_cmd(&app, &service, words[1..].to_vec()).await;
+    }
     let commands = collect(&app)?;
     let Some((name, command, used)) = longest_match(&commands, &words) else {
         return Err(unknown(&commands, &words));
@@ -80,18 +85,48 @@ pub async fn external_cmd(_app_args: &AppArgs, words: Vec<String>) -> Result<(),
     Ok(())
 }
 
+fn service_lines(app: &App) -> Vec<(String, String)> {
+    let mut lines = Vec::new();
+    for service in app.config.services.values() {
+        let Some(kind) = app.registry.kinds.get(&service.kind) else {
+            continue;
+        };
+        for (name, command) in &kind.commands {
+            let label = format!("{} {name}", service.name);
+            lines.push((label, format!("{} ({})", command.help, command.plugin)));
+        }
+    }
+    lines
+}
+
+fn section(title: &str, lines: &[(String, String)]) -> Option<String> {
+    let width = lines.iter().map(|(label, _)| label.len()).max()?;
+    let body: Vec<String> = lines
+        .iter()
+        .map(|(label, text)| format!("  {label:<width$}  {text}"))
+        .collect();
+    Some(format!("{title}:\n{}", body.join("\n")))
+}
+
 async fn load_help() -> Result<Option<String>, Error> {
     let app = App::load(std::env::current_dir()?, UntrustedMode::Skip).await?;
-    let commands = collect(&app)?;
-    if commands.is_empty() {
-        return Ok(None);
-    }
-    let width = commands.keys().map(|name| name.len()).max().unwrap_or(0);
-    let lines: Vec<String> = commands
+    let commands: Vec<(String, String)> = collect(&app)?
         .iter()
-        .map(|(name, command)| format!("  {name:<width$}  {} ({})", command.help, command.plugin))
+        .map(|(name, command)| {
+            (
+                name.to_string(),
+                format!("{} ({})", command.help, command.plugin),
+            )
+        })
         .collect();
-    Ok(Some(format!("Plugin commands:\n{}", lines.join("\n"))))
+    let sections: Vec<String> = [
+        section("Plugin commands", &commands),
+        section("Service commands", &service_lines(&app)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    Ok((!sections.is_empty()).then(|| sections.join("\n\n")))
 }
 
 pub fn help_section() -> Option<String> {

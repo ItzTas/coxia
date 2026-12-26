@@ -15,5 +15,6 @@ pub mod plugins;
 pub mod ready;
 pub mod schema;
 pub mod select;
+pub mod snapshot;
 pub mod state;
 pub mod trust;

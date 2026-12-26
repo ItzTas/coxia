@@ -3,6 +3,8 @@
 pub enum Error {
     #[error("usage: {0}")]
     Usage(String),
+    #[error("cancelled, nothing was {0}")]
+    Cancelled(&'static str),
     #[error("{0} hook(s) failed")]
     Hooks(usize),
     #[error("io: {0}")]
@@ -37,6 +39,8 @@ pub enum Error {
     Down(Box<crate::orchestrator::DownError>),
     #[error(transparent)]
     Status(Box<crate::orchestrator::StatusError>),
+    #[error(transparent)]
+    Snapshot(Box<crate::snapshot::SnapshotError>),
 }
 
 macro_rules! boxed_from {
@@ -52,7 +56,8 @@ macro_rules! boxed_from {
 boxed_from!(
     crate::orchestrator::UpError => Up,
     crate::orchestrator::DownError => Down,
-    crate::orchestrator::StatusError => Status
+    crate::orchestrator::StatusError => Status,
+    crate::snapshot::SnapshotError => Snapshot
 );
 
 fn envfile_exit_code(err: &crate::envfile::EnvFileError) -> i32 {
@@ -76,6 +81,27 @@ fn graph_exit_code(err: &crate::graph::GraphError) -> i32 {
     }
 }
 
+fn up_exit_code(err: &crate::orchestrator::UpError) -> i32 {
+    match err {
+        crate::orchestrator::UpError::Usage(_) => 2,
+        crate::orchestrator::UpError::Graph(err) => graph_exit_code(err),
+        crate::orchestrator::UpError::EnvFile { source, .. } => envfile_exit_code(source),
+        _ => 1,
+    }
+}
+
+fn snapshot_exit_code(err: &crate::snapshot::SnapshotError) -> i32 {
+    use crate::snapshot::SnapshotError;
+    match err {
+        SnapshotError::BadName { .. }
+        | SnapshotError::Exists { .. }
+        | SnapshotError::Missing { .. }
+        | SnapshotError::Empty { .. } => 2,
+        SnapshotError::Targets(err) => up_exit_code(err),
+        _ => 1,
+    }
+}
+
 impl From<crate::graph::GraphError> for Error {
     fn from(err: crate::graph::GraphError) -> Error {
         Error::Graph(Box::new(err))
@@ -86,7 +112,7 @@ impl Error {
     pub fn exit_code(&self) -> i32 {
         match self {
             Error::Usage(_) => 2,
-            Error::Io(_) | Error::Hooks(_) => 1,
+            Error::Io(_) | Error::Hooks(_) | Error::Cancelled(_) => 1,
             Error::Paths(_) => 2,
             Error::Schema(_) => 2,
             Error::Proc(_) => 1,
@@ -102,12 +128,9 @@ impl Error {
             Error::Logs(err) => logs_exit_code(err),
             Error::EnvFile(err) => envfile_exit_code(err),
             Error::Graph(err) => graph_exit_code(err),
-            Error::Up(err) => match &**err {
-                crate::orchestrator::UpError::Graph(err) => graph_exit_code(err),
-                crate::orchestrator::UpError::EnvFile { source, .. } => envfile_exit_code(source),
-                _ => 1,
-            },
+            Error::Up(err) => up_exit_code(err),
             Error::Down(_) | Error::Status(_) => 1,
+            Error::Snapshot(err) => snapshot_exit_code(err),
         }
     }
 }
@@ -119,6 +142,13 @@ mod tests {
     #[test]
     fn usage_errors_exit_with_2() {
         assert_eq!(Error::Usage("x".into()).exit_code(), 2);
+    }
+
+    #[test]
+    fn a_declined_prompt_exits_with_1_and_says_nothing_happened() {
+        let err = Error::Cancelled("reset");
+        assert_eq!(err.exit_code(), 1);
+        assert_eq!(err.to_string(), "cancelled, nothing was reset");
     }
 
     #[test]

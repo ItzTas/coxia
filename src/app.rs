@@ -3,12 +3,13 @@ use std::path::{Path, PathBuf};
 
 use mlua::Lua;
 
-use crate::config::{Config, ConfigError, Declarations, build_config, evaluate_source};
+use crate::config::{Config, ConfigError, Declarations, SeedSource, build_config, evaluate_source};
 use crate::config::{REPO_FILE, find_repo_file};
 use crate::error::Error;
 use crate::lua::{LuaCtx, new_runtime};
 use crate::paths::Paths;
 use crate::plugins::{PluginRegistry, load_plugins};
+use crate::state::StateStore;
 use crate::trust::{TrustError, TrustStore};
 
 const CENTRAL_FILE: &str = "init.lua";
@@ -128,8 +129,19 @@ impl App {
             loader.load_includes().await?;
         }
         let (decls, skipped) = (loader.decls, loader.skipped);
-        let config = build_config(decls, &registry, &paths)?;
+        let store = StateStore::open(&paths)?;
+        let known = store.read_instances_or_empty();
+        let seeds = SeedSource {
+            cwd: cwd.clone(),
+            registered: known.instances.values().cloned().collect(),
+            live: store.env_names()?.into_iter().collect(),
+        };
+        let config = build_config(decls, &registry, &paths, &seeds)?;
+        if let Err(err) = store.prune_instances(&known, &config.rules, skipped.is_empty(), &paths) {
+            eprintln!("coxia: warning: could not prune the instance registry: {err}");
+        }
         reject_builtin_commands(&registry, &config)?;
+        reject_clashing_services(&registry, &config)?;
         allow_process_paths(&lua, &config);
         register_services(&lua, &config);
         Ok(App {
@@ -145,7 +157,12 @@ impl App {
     pub async fn without_config(paths: Paths, cwd: PathBuf) -> Result<App, Error> {
         let lua = new_runtime(&paths).map_err(|err| Error::Usage(err.to_string()))?;
         let registry = load_plugins(&lua, &paths).await?;
-        let config = build_config(Declarations::new(), &registry, &paths)?;
+        let config = build_config(
+            Declarations::new(),
+            &registry,
+            &paths,
+            &SeedSource::default(),
+        )?;
         Ok(App {
             paths,
             lua,
@@ -172,6 +189,43 @@ fn reject_builtin_commands(registry: &PluginRegistry, config: &Config) -> Result
     Ok(())
 }
 
+fn reject_clashing_services(registry: &PluginRegistry, config: &Config) -> Result<(), Error> {
+    let builtin = crate::cli::builtin_command_names();
+    let firsts: Vec<(&str, &str, &str)> = registry
+        .commands
+        .iter()
+        .chain(&config.commands)
+        .filter_map(|(name, command)| {
+            Some((
+                name.split_whitespace().next()?,
+                name.as_str(),
+                command.plugin.as_str(),
+            ))
+        })
+        .collect();
+    for service in config.services.values() {
+        let has_commands = registry
+            .kinds
+            .get(&service.kind)
+            .is_some_and(|kind| !kind.commands.is_empty());
+        if !has_commands {
+            continue;
+        }
+        let name = service.name.as_str();
+        if builtin.iter().any(|reserved| reserved == name) {
+            return Err(Error::Usage(format!(
+                "service `{name}` has commands but shares its name with the built-in subcommand `{name}`, so they could never run"
+            )));
+        }
+        if let Some((_, command, plugin)) = firsts.iter().find(|(first, _, _)| *first == name) {
+            return Err(Error::Usage(format!(
+                "service `{name}` has commands but shares its name with the first word of the command `{command}` from `{plugin}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn register_services(lua: &Lua, config: &Config) {
     let Some(ctx) = lua.app_data_ref::<LuaCtx>() else {
         return;
@@ -192,11 +246,8 @@ fn allow_process_paths(lua: &Lua, config: &Config) {
         .values()
         .flat_map(|env| env.processes.values())
         .map(|process| process.path.clone());
-    let origin_dirs = config
-        .envs
-        .values()
-        .filter_map(|env| env.origin.parent().map(Path::to_path_buf));
+    let base_dirs = config.envs.values().map(|env| env.base_dir.clone());
     let mut roots = ctx.allowed_roots.borrow_mut();
     roots.extend(process_paths);
-    roots.extend(origin_dirs);
+    roots.extend(base_dirs);
 }

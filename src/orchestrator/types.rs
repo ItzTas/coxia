@@ -20,12 +20,40 @@ pub struct NodeReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ResetEntry {
+    pub service: String,
+    pub kind: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UpReport {
     pub env: String,
     pub nodes: Vec<NodeReport>,
     pub summary: Vec<String>,
+    pub data: Vec<ResetEntry>,
     #[serde(skip)]
     pub hook_failures: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StopReport {
+    pub stopped: Vec<String>,
+    pub hook_failures: Vec<String>,
+}
+
+impl StopReport {
+    pub fn warn(&self) {
+        for failure in &self.hook_failures {
+            eprintln!("coxia: {failure}");
+        }
+        if !self.stopped.is_empty() {
+            eprintln!(
+                "coxia: stopped: {} (not restarted)",
+                self.stopped.join(", ")
+            );
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -114,8 +142,12 @@ fn format_tail(tail: &[String]) -> String {
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpError {
+    #[error("usage: {0}")]
+    Usage(String),
     #[error(transparent)]
     Graph(Box<GraphError>),
+    #[error(transparent)]
+    Data(Box<DownError>),
     #[error(transparent)]
     State(#[from] StateError),
     #[error(transparent)]
@@ -142,10 +174,21 @@ impl From<GraphError> for UpError {
     }
 }
 
+impl From<DownError> for UpError {
+    fn from(err: DownError) -> UpError {
+        UpError::Data(Box::new(err))
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DownError {
     #[error("env `{env}` is held by {}; stop them first or use --force", .holders.join(", "))]
     HeldBy { env: String, holders: Vec<String> },
+    #[error("the data of env `{env}` is in use by {}; stop them first or use --force", .dependants.join(", "))]
+    DataInUse {
+        env: String,
+        dependants: Vec<String>,
+    },
     #[error("env `{env}`: the state keeps changing, try again")]
     Busy { env: String },
     #[error(transparent)]

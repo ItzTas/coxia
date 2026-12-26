@@ -1,3 +1,4 @@
+mod instances;
 mod lock;
 mod types;
 
@@ -12,6 +13,7 @@ use serde::de::DeserializeOwned;
 
 use crate::paths::Paths;
 
+pub use instances::InstanceRegistry;
 pub use lock::FileLock;
 pub use types::{
     EnvSnapshot, EnvState, NodeState, NodeStatus, ProcessSnapshot, STATE_VERSION, SharedState,
@@ -101,9 +103,13 @@ pub(crate) fn write_json(file: &Path, value: &impl Serialize) -> Result<(), Stat
 
 impl StateStore {
     pub fn open(paths: &Paths) -> Result<StateStore, StateError> {
-        Ok(StateStore {
-            dir: paths.state_dir.clone(),
-        })
+        Ok(StateStore::at(&paths.state_dir))
+    }
+
+    pub fn at(dir: &Path) -> StateStore {
+        StateStore {
+            dir: dir.to_path_buf(),
+        }
     }
 
     fn env_file(&self, env: &str) -> PathBuf {

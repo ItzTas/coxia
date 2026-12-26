@@ -1,5 +1,7 @@
 mod commands;
+pub mod confirm;
 mod external;
+mod service;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
@@ -11,6 +13,8 @@ use commands::list_cmd::{ListArgs, list_cmd};
 use commands::logpipe_cmd::{LogpipeArgs, logpipe_cmd};
 use commands::logs_cmd::{LogsArgs, logs_cmd};
 use commands::plugins_cmd::{PluginsArgs, plugins_cmd};
+use commands::reset_cmd::{ResetArgs, reset_cmd};
+use commands::snapshot_cmd::{SnapshotArgs, snapshot_cmd};
 use commands::status_cmd::{StatusArgs, status_cmd};
 use commands::up_cmd::{UpArgs, up_cmd};
 use external::{external_cmd, help_section};
@@ -35,6 +39,10 @@ enum Command {
     Up(UpArgs),
     /// Stop an environment
     Down(DownArgs),
+    /// Delete the data an environment owns in its services and bring it up clean
+    Reset(ResetArgs),
+    /// Save, restore, list and delete snapshots of an environment's data
+    Snapshot(SnapshotArgs),
     /// Show what is running
     Status(StatusArgs),
     /// Show and follow the logs of an environment
@@ -98,6 +106,8 @@ fn execute(cli: Cli) -> Result<(), Error> {
             Command::Logpipe(args) => logpipe_cmd(args).await,
             Command::Up(args) => up_cmd(&cli.app_args, args).await,
             Command::Down(args) => down_cmd(&cli.app_args, args).await,
+            Command::Reset(args) => reset_cmd(&cli.app_args, args).await,
+            Command::Snapshot(args) => snapshot_cmd(&cli.app_args, args).await,
             Command::Status(args) => status_cmd(&cli.app_args, args).await,
             Command::Logs(args) => logs_cmd(&cli.app_args, args).await,
             Command::List(args) => list_cmd(&cli.app_args, args).await,

@@ -4,12 +4,13 @@ mod stderr;
 mod types;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Stdio;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use group::Group;
@@ -169,28 +170,101 @@ async fn read_all(mut pipe: impl AsyncRead + Unpin) -> Result<String, ComposeErr
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ExecIo<'a> {
+    pub stdin: Option<&'a str>,
+    pub stdin_file: Option<&'a Path>,
+    pub stdout_file: Option<&'a Path>,
+    pub user: Option<&'a str>,
+    pub tty: bool,
+}
+
+async fn open_private(path: &Path) -> Result<tokio::fs::File, ComposeError> {
+    let file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .await
+        .map_err(ComposeError::Pipe)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .await
+        .map_err(ComposeError::Pipe)?;
+    Ok(file)
+}
+
+async fn feed(
+    mut pipe: impl AsyncWrite + Unpin,
+    text: &str,
+    file: Option<&Path>,
+) -> Result<(), ComposeError> {
+    let sent = match file {
+        Some(path) => {
+            let mut source = tokio::fs::File::open(path)
+                .await
+                .map_err(ComposeError::Pipe)?;
+            tokio::io::copy(&mut source, &mut pipe).await.map(drop)
+        }
+        None => pipe.write_all(text.as_bytes()).await,
+    };
+    match sent {
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        other => other.map_err(ComposeError::Pipe),
+    }
+}
+
+async fn drain(
+    mut pipe: impl AsyncRead + Unpin,
+    file: Option<&Path>,
+) -> Result<String, ComposeError> {
+    let Some(path) = file else {
+        return read_all(pipe).await;
+    };
+    let mut target = open_private(path).await?;
+    tokio::io::copy(&mut pipe, &mut target)
+        .await
+        .map_err(ComposeError::Pipe)?;
+    Ok(String::new())
+}
+
 async fn run(
-    mut command: Command,
+    command: Command,
     project: &ComposeProject,
     args: &[&str],
     stdin: Option<&str>,
 ) -> Result<ComposeOutput, ComposeError> {
-    prepare(&mut command, project, args).stdin(stdin.map_or_else(Stdio::null, |_| Stdio::piped()));
+    let io = ExecIo {
+        stdin,
+        ..ExecIo::default()
+    };
+    run_io(command, project, args, io).await
+}
+
+async fn run_io(
+    mut command: Command,
+    project: &ComposeProject,
+    args: &[&str],
+    io: ExecIo<'_>,
+) -> Result<ComposeOutput, ComposeError> {
+    let piped_in = io.stdin.is_some() || io.stdin_file.is_some();
+    prepare(&mut command, project, args).stdin(if piped_in {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
     let mut group = Group::spawn(&mut command)?;
     let pipe = group.child.stdin.take();
     let stdout = group.child.stdout.take().expect("stdout is piped");
     let stderr = group.child.stderr.take().expect("stderr is piped");
-    let input = stdin.unwrap_or_default().as_bytes();
-    let feed = async move {
-        let Some(mut pipe) = pipe else {
-            return Ok(());
-        };
-        match pipe.write_all(input).await {
-            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-            other => other.map_err(ComposeError::Pipe),
+    let feeding = async {
+        match pipe {
+            Some(pipe) => feed(pipe, io.stdin.unwrap_or_default(), io.stdin_file).await,
+            None => Ok(()),
         }
     };
-    let (fed, stdout, stderr) = tokio::join!(feed, read_all(stdout), read_all(stderr));
+    let (fed, stdout, stderr) =
+        tokio::join!(feeding, drain(stdout, io.stdout_file), read_all(stderr));
     fed?;
     let (stdout, stderr) = (stdout?, stderr?);
     let status = group.wait().await?;
@@ -198,6 +272,24 @@ async fn run(
         code: status.code().unwrap_or(-1),
         stdout,
         stderr: command_stderr(&stderr),
+    })
+}
+
+async fn run_tty(
+    mut command: Command,
+    project: &ComposeProject,
+    args: &[&str],
+) -> Result<ComposeOutput, ComposeError> {
+    command
+        .args(["compose", "-p", &project.name, "-f"])
+        .arg(&project.file)
+        .args(args)
+        .env(PODMAN_WARNINGS_VAR, "false");
+    let status = command.status().await.map_err(ComposeError::Spawn)?;
+    Ok(ComposeOutput {
+        code: status.code().unwrap_or(-1),
+        stdout: String::new(),
+        stderr: String::new(),
     })
 }
 
@@ -238,9 +330,44 @@ pub async fn exec(
     argv: &[String],
     stdin: Option<&str>,
 ) -> Result<ComposeOutput, ComposeError> {
-    let mut args = vec!["exec", "-T", service];
+    let io = ExecIo {
+        stdin,
+        ..ExecIo::default()
+    };
+    exec_with(project, service, argv, io).await
+}
+
+pub async fn exec_with(
+    project: &ComposeProject,
+    service: &str,
+    argv: &[String],
+    io: ExecIo<'_>,
+) -> Result<ComposeOutput, ComposeError> {
+    let mut args = vec!["exec"];
+    if !io.tty {
+        args.push("-T");
+    }
+    if let Some(user) = io.user {
+        args.extend(["--user", user]);
+    }
+    args.push(service);
     args.extend(argv.iter().map(String::as_str));
-    run(Command::new(DOCKER), project, &args, stdin).await
+    match io.tty {
+        true => run_tty(Command::new(DOCKER), project, &args).await,
+        false => run_io(Command::new(DOCKER), project, &args, io).await,
+    }
+}
+
+pub async fn cp(
+    project: &ComposeProject,
+    service: &str,
+    src: &Path,
+    dest: &str,
+) -> Result<(), ComposeError> {
+    let src = src.to_string_lossy();
+    let target = format!("{service}:{dest}");
+    compose(project, &["cp", &src, &target]).await?;
+    Ok(())
 }
 
 pub async fn check_service(

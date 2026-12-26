@@ -645,3 +645,245 @@ fn special_names_work_and_are_encoded() {
     assert!(stack.logs_in("a", "u\"'x", "a=b'\"", &password));
     assert!(stack.logged("a", "jdbc").ends_with("/a%3Db%27%22"));
 }
+
+#[test]
+#[ignore]
+fn postgres_reset_recreates_the_database_and_reruns_seeds() {
+    let stack = Stack::new(&["a"]);
+    let path = stack.path();
+    let create = format!(
+        "docker compose -p {} -f {} exec -T pg psql -U appdb -d appdb -c 'create table if not exists t(x int)'",
+        stack.project("a"),
+        stack.compose_file("a")
+    );
+    let seed = stack.config_dir().join("seed.sql");
+    std::fs::create_dir_all(stack.config_dir()).unwrap();
+    std::fs::write(&seed, "insert into t values (1);").unwrap();
+    stack.config(&format!(
+        r#"env "a" {{
+  requires = {{ "pg" }},
+  pg = {{ database = "appdb", seed = {{ files = {{ "seed.sql" }}, after = "api" }} }},
+  processes = {{ api = {{
+    path = "{path}",
+    run = "until {create}; do sleep 1; done; echo ready; sleep 300",
+    ready = {{ log = "ready", timeout = 60 }},
+  }} }},
+}}"#
+    ));
+    stack.up("a");
+    let rows = || {
+        stack.scalar(
+            "a",
+            "appdb",
+            "appdb",
+            "select string_agg(x::text, ',' order by x) from t",
+        )
+    };
+    assert_eq!(rows(), "1");
+    assert!(
+        stack
+            .psql("a", "appdb", "appdb", "insert into t values (2)")
+            .status
+            .success()
+    );
+    assert_eq!(rows(), "1,2");
+
+    let mut session = stack
+        .compose("a")
+        .args(["exec", "-T", "pg", "psql", "-U", "appdb", "-d"])
+        .arg(conninfo("appdb"))
+        .args(["-c", "select pg_sleep(60)"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the open session");
+    let connected = || {
+        stack.scalar(
+            "a",
+            "postgres",
+            "postgres",
+            "select count(*) from pg_stat_activity where datname = 'appdb' and query like '%pg_sleep%' and pid <> pg_backend_pid()",
+        ) == "1"
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !connected() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session never connected"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+
+    let out = stack.coxia(&["reset", "a", "--yes"]);
+    let ended = session.try_wait();
+    let _ = session.kill();
+    let _ = session.wait();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        matches!(ended, Ok(Some(status)) if !status.success()),
+        "{ended:?}"
+    );
+    assert_eq!(rows(), "1");
+}
+
+fn seeded_config(stack: &Stack, seed_sql: &str) -> PathBuf {
+    let path = stack.path();
+    let create = format!(
+        "docker compose -p {} -f {} exec -T pg psql -U appdb -d appdb -c 'create table if not exists t(x int)'",
+        stack.project("a"),
+        stack.compose_file("a")
+    );
+    let seed = stack.config_dir().join("seed.sql");
+    std::fs::create_dir_all(stack.config_dir()).unwrap();
+    std::fs::write(&seed, seed_sql).unwrap();
+    stack.config(&format!(
+        r#"env "a" {{
+  requires = {{ "pg" }},
+  pg = {{ database = "appdb", seed = {{ files = {{ "seed.sql" }}, after = "api" }} }},
+  processes = {{ api = {{
+    path = "{path}",
+    run = "until {create}; do sleep 1; done; echo ready; sleep 300",
+    ready = {{ log = "ready", timeout = 60 }},
+  }} }},
+}}"#
+    ));
+    seed
+}
+
+fn rows(stack: &Stack) -> String {
+    stack.scalar(
+        "a",
+        "appdb",
+        "appdb",
+        "select coalesce(string_agg(x::text, ',' order by x), '') from t",
+    )
+}
+
+#[test]
+#[ignore]
+fn postgres_snapshot_round_trip() {
+    let stack = Stack::new(&["a"]);
+    seeded_config(&stack, "insert into t values (1);");
+    stack.up("a");
+    assert!(
+        stack
+            .psql("a", "appdb", "appdb", "insert into t values (2)")
+            .status
+            .success()
+    );
+
+    let saved = stack.coxia(&["snapshot", "save", "one", "--env", "a"]);
+    assert!(saved.status.success(), "{}", stderr(&saved));
+    assert!(
+        stack
+            .psql("a", "appdb", "appdb", "delete from t")
+            .status
+            .success()
+    );
+    assert_eq!(rows(&stack), "");
+
+    let restored = stack.coxia(&["snapshot", "restore", "one", "--env", "a", "--yes"]);
+    assert!(restored.status.success(), "{}", stderr(&restored));
+    assert_eq!(rows(&stack), "1,2");
+    assert_eq!(
+        stack.scalar(
+            "a",
+            "postgres",
+            "appdb",
+            "select tableowner from pg_tables where tablename = 't'"
+        ),
+        "appdb"
+    );
+}
+
+#[test]
+#[ignore]
+fn postgres_restore_follows_seed_hashes() {
+    let stack = Stack::new(&["a"]);
+    let seed = seeded_config(&stack, "insert into t values (1);");
+    stack.up("a");
+    assert_eq!(rows(&stack), "1");
+
+    let saved = stack.coxia(&["snapshot", "save", "one", "--env", "a"]);
+    assert!(saved.status.success(), "{}", stderr(&saved));
+    std::fs::write(&seed, "insert into t values (2);").unwrap();
+
+    let restored = stack.coxia(&["snapshot", "restore", "one", "--env", "a", "--yes"]);
+    assert!(restored.status.success(), "{}", stderr(&restored));
+    assert_eq!(rows(&stack), "1,2");
+}
+
+#[test]
+#[ignore]
+fn postgres_snapshot_of_binary_data() {
+    let stack = Stack::new(&["a"]);
+    let block = stack.env_block("a", r#"database = "appdb""#, &[("url", "url")]);
+    stack.config(&block);
+    stack.up("a");
+    let sql = "create table b(d bytea); insert into b select decode(string_agg(md5(random()::text), ''), 'hex') from generate_series(1, 131072)";
+    assert!(stack.psql("a", "appdb", "appdb", sql).status.success());
+    let digest = stack.scalar("a", "appdb", "appdb", "select md5(d) from b");
+
+    let saved = stack.coxia(&["snapshot", "save", "bin", "--env", "a"]);
+    assert!(saved.status.success(), "{}", stderr(&saved));
+    assert!(
+        stack
+            .psql("a", "appdb", "appdb", "drop table b")
+            .status
+            .success()
+    );
+
+    let restored = stack.coxia(&["snapshot", "restore", "bin", "--env", "a", "--yes"]);
+    assert!(restored.status.success(), "{}", stderr(&restored));
+    assert_eq!(
+        stack.scalar("a", "appdb", "appdb", "select md5(d) from b"),
+        digest
+    );
+}
+
+fn dump_of(stack: &Stack, snapshot: &str) -> PathBuf {
+    let root = stack.state_dir().join("snapshots/a").join(snapshot);
+    for service in std::fs::read_dir(&root).unwrap().flatten() {
+        let dump = service.path().join("appdb.dump");
+        if dump.exists() {
+            return dump;
+        }
+    }
+    panic!("no dump under {}", root.display());
+}
+
+#[test]
+#[ignore]
+fn postgres_failed_restore_reseeds() {
+    let stack = Stack::new(&["a"]);
+    seeded_config(&stack, "insert into t values (1);");
+    stack.up("a");
+    assert!(
+        stack
+            .psql("a", "appdb", "appdb", "insert into t values (2)")
+            .status
+            .success()
+    );
+    let saved = stack.coxia(&["snapshot", "save", "one", "--env", "a"]);
+    assert!(saved.status.success(), "{}", stderr(&saved));
+
+    let dump = dump_of(&stack, "one");
+    let bytes = std::fs::read(&dump).unwrap();
+    std::fs::write(&dump, &bytes[..bytes.len() - 12]).unwrap();
+    let failed = stack.coxia(&["snapshot", "restore", "one", "--env", "a", "--yes"]);
+    assert_eq!(failed.status.code(), Some(1), "{}", stderr(&failed));
+    assert!(
+        stderr(&failed).contains("pg_restore failed"),
+        "{}",
+        stderr(&failed)
+    );
+
+    stack.up("a");
+    assert_eq!(rows(&stack), "1");
+
+    std::fs::remove_file(&dump).unwrap();
+    let missing = stack.coxia(&["snapshot", "restore", "one", "--env", "a", "--yes"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(stderr(&missing).contains("dump"), "{}", stderr(&missing));
+    assert_eq!(rows(&stack), "1");
+}
