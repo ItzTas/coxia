@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use coxia::lua::proc::{ProcHandle, SpawnSpec, alive, spawn, stop};
 
@@ -88,13 +88,17 @@ fn alive_of_a_live_leader_does_not_scan_every_process() {
             .await
             .unwrap();
         wait_for_members(handle.pgid, 1).await;
-        let started = std::time::Instant::now();
-        for _ in 0..1000 {
+        let (mut checks, mut scans) = (Duration::ZERO, Duration::ZERO);
+        for _ in 0..100 {
+            let started = Instant::now();
             assert!(alive(&handle));
+            checks += started.elapsed();
+            let started = Instant::now();
+            assert!(!live_group_members(handle.pgid).is_empty());
+            scans += started.elapsed();
         }
-        let elapsed = started.elapsed();
         stop(&handle, Duration::from_secs(2)).await.unwrap();
-        assert!(elapsed < Duration::from_millis(100), "{elapsed:?}");
+        assert!(checks * 3 < scans, "checks {checks:?}, scans {scans:?}");
     });
 }
 
