@@ -7,12 +7,5 @@
 - Conventional Commits, enforced by the `commit-msg` hook (`make hooks` sets `core.hooksPath`).
 - Check every dependency on crates.io before adding it.
 - Run `make check` before calling work done.
-
-<!-- prerelease:start -->
-<!-- prerelease:remove-when: first version tag -->
-## No release or users yet
-
-Coxia has no release and no users besides the owner. Large rewrites and deletions are fine: reshape modules, CLI commands, config fields, the Lua API and the state files without a compatibility layer. Don't keep transition code, and don't drop a change because it breaks the owner's local state. Pick the best solution, not the one that breaks the least.
-
-**Remove this section with the first version tag.** From then on, state files and the Lua API need compatibility handling.
-<!-- prerelease:end -->
+- Released versions are in use: changes to the state files and the Lua API need compatibility handling.
+- To release, set `version` in `Cargo.toml`, commit, and push the tag `v<version>`. `.github/workflows/release.yml` builds the GitHub release and publishes the AUR packages from `packaging/aur`. A version with a `-` goes to `coxia-nightly`.
