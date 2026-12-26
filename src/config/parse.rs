@@ -1100,8 +1100,8 @@ mod tests {
 
     #[tokio::test]
     async fn bad_env_name_is_rejected() {
-        let text = failure(r#"env "Gestao" {}"#).await;
-        assert!(text.contains("`Gestao`"), "{text}");
+        let text = failure(r#"env "Shop" {}"#).await;
+        assert!(text.contains("`Shop`"), "{text}");
     }
 
     #[tokio::test]

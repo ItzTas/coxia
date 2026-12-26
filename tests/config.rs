@@ -6,31 +6,31 @@ use coxia::paths::Paths;
 use coxia::plugins::load_plugins;
 
 const SPEC_EXAMPLE: &str = r#"
-local dv = "~/Workspace/github.com/ItzTas/digitalventura"
+local root = "~/code/acme"
 
 service "keycloak" { kind = "idstub", shared = true, port = 8080 }
 service "postgres" { kind = "pgstub", shared = true, port = 5432 }
 
-env "gestao-dv" {
-  applies  = { dv .. "/gestao-dv-*" },
+env "shop" {
+  applies  = { root .. "/shop-*" },
   groups   = { "sesh", "work" },
   requires = { "keycloak", "postgres" },
 
   keycloak = {
-    realm   = "gestao-dv",
+    realm   = "shop",
     roles   = { "admin", "user" },
-    clients = { { id = "gestao-dv-front", public = true } },
+    clients = { { id = "shop-front", public = true } },
     users   = {
       { name = "admin", password = "admin", roles = { "admin" } },
-      { name = "comum", password = "comum", roles = { "user" } },
+      { name = "user", password = "user", roles = { "user" } },
     },
   },
 
-  postgres = { database = "gestao_dv" },
+  postgres = { database = "shop" },
 
   processes = {
     api = {
-      path  = dv .. "/gestao-dv-api",
+      path  = root .. "/shop-api",
       run   = "./mvnw spring-boot:run -Dspring-boot.run.profiles=dev",
       ready = { tcp = 8081 },
       vars  = function(s) return {
@@ -42,7 +42,7 @@ env "gestao-dv" {
       } end,
     },
     front = {
-      path    = dv .. "/gestao-dv-front",
+      path    = root .. "/shop-front",
       run     = "npm run dev",
       runner  = "tmux",
       after   = { "api" },
@@ -50,7 +50,7 @@ env "gestao-dv" {
       vars    = function(s) return {
         VITE_KEYCLOAK_URL       = s.keycloak.url,
         VITE_KEYCLOAK_REALM     = s.keycloak.realm,
-        VITE_KEYCLOAK_CLIENT_ID = "gestao-dv-front",
+        VITE_KEYCLOAK_CLIENT_ID = "shop-front",
         VITE_API_TARGET         = "http://localhost:8081",
       } end,
     },
@@ -114,14 +114,12 @@ async fn parse(code: &str) -> (coxia::config::Config, Paths, tempfile::TempDir) 
 #[tokio::test]
 async fn parses_spec_example_shape() {
     let (config, paths, _dir) = parse(SPEC_EXAMPLE).await;
-    let env = &config.envs["gestao-dv"];
-    let dv = paths
-        .home
-        .join("Workspace/github.com/ItzTas/digitalventura");
+    let env = &config.envs["shop"];
+    let root = paths.home.join("code/acme");
 
     assert_eq!(env.groups, vec!["sesh", "work"]);
     assert_eq!(env.requires, vec!["keycloak", "postgres"]);
-    assert_eq!(env.applies, vec![format!("{}/gestao-dv-*", dv.display())]);
+    assert_eq!(env.applies, vec![format!("{}/shop-*", root.display())]);
     assert_eq!(env.contributions.len(), 2);
     assert!(env.plugin_settings.contains_key("tmux"));
     assert_eq!(env.logs.default, vec!["api", "front"]);
@@ -134,8 +132,8 @@ async fn parses_spec_example_shape() {
     let front = &env.processes["front"];
     assert_eq!(front.runner.as_deref(), Some("tmux"));
     assert_eq!(front.after, vec!["api"]);
-    assert_eq!(front.path, dv.join("gestao-dv-front"));
-    assert_eq!(front.env_files, vec![dv.join("gestao-dv-front/.env.local")]);
+    assert_eq!(front.path, root.join("shop-front"));
+    assert_eq!(front.env_files, vec![root.join("shop-front/.env.local")]);
     assert!(matches!(front.vars, Vars::Function(_)));
 
     let ready = env.processes["api"].ready.clone().unwrap();

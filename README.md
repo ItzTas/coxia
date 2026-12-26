@@ -344,10 +344,10 @@ A theme stays installed after `down`. A theme copied into the Keycloak container
 One rule covers a set of Keycloakify theme repositories:
 
 ```lua
-local dv = "~/code/themes"
+local root = "~/code/themes"
 
 rule "kc-theme" {
-  applies = { dv .. "/*-keycloak", dv .. "/*-keycloak-theme" },
+  applies = { root .. "/*-keycloak", root .. "/*-keycloak-theme" },
   env = function(m)
     return {
       requires = { "keycloak" },
