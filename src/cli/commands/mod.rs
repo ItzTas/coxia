@@ -1,4 +1,5 @@
 pub mod allow_cmd;
+pub mod completions_cmd;
 pub mod down_cmd;
 pub mod exclude_cmd;
 pub mod list_cmd;

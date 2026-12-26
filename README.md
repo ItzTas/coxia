@@ -228,6 +228,7 @@ Commands that take an `ENV` pick the env this way when you omit it: the envs who
 | `coxia exclude [--json]` | Adds `.coxia.lua` and the env files of this repository's processes to its `.git/info/exclude`, and prints what it added. Exits 2 outside a git repository. |
 | `coxia allow [PATH] [--json]` | Trusts a `.coxia.lua` (default: the nearest one above the current directory). Exits 2 when the file does not exist. |
 | `coxia deny [PATH] [--json]` | Withdraws that trust. |
+| `coxia completions SHELL` | Prints the completion script for `bash`, `elvish`, `fish`, `powershell` or `zsh`. It covers the built-in commands, not the ones plugins and service kinds add. |
 
 Service commands: a service whose kind declares `commands` is run as `coxia <service> <command> [ARGS...] [--env ENV]`. `--env` can go anywhere after the service name and may be given once; without it the env comes from the current directory, as above. The env must list the service in `requires`, and a `{ use = "other" }` contribution is followed, so the command acts on the service of the env it points to. A service with commands cannot be named like a built-in subcommand or the first word of a plugin command. They appear under "Service commands" in `coxia --help`.
 

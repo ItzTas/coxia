@@ -7,6 +7,7 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::error::Error;
 use commands::allow_cmd::{AllowArgs, allow_cmd, deny_cmd};
+use commands::completions_cmd::{CompletionsArgs, completions_cmd};
 use commands::down_cmd::{DownArgs, down_cmd};
 use commands::exclude_cmd::{ExcludeArgs, exclude_cmd};
 use commands::list_cmd::{ListArgs, list_cmd};
@@ -57,6 +58,8 @@ enum Command {
     Allow(AllowArgs),
     /// Withdraw trust from a repository configuration file
     Deny(AllowArgs),
+    /// Print the completion script of a shell
+    Completions(CompletionsArgs),
     #[command(external_subcommand)]
     External(Vec<String>),
 }
@@ -115,6 +118,7 @@ fn execute(cli: Cli) -> Result<(), Error> {
             Command::Exclude(args) => exclude_cmd(&cli.app_args, args).await,
             Command::Allow(args) => allow_cmd(&cli.app_args, args).await,
             Command::Deny(args) => deny_cmd(&cli.app_args, args).await,
+            Command::Completions(args) => completions_cmd(&cli.app_args, args).await,
             Command::External(words) => external_cmd(&cli.app_args, words).await,
         }
     })
