@@ -1,6 +1,6 @@
 [package]
 name = "coxia"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Brings up development environments that span several repositories, configured in Lua"
 repository = "https://github.com/ItzTas/coxia"
