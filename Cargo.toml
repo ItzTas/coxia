@@ -6,7 +6,9 @@ description = "Brings up development environments that span several repositories
 repository = "https://github.com/ItzTas/coxia"
 readme = "README.md"
 license = "MIT"
-publish = false
+keywords = ["dev-environment", "docker-compose", "lua", "orchestration", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+exclude = ["/.githooks", "/.github", "/CLAUDE.md", "/Makefile", "/packaging", "/rust-toolchain.toml"]
 
 [lints.rust]
 unsafe_code = "forbid"
