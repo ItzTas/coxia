@@ -8,4 +8,4 @@
 - Check every dependency on crates.io before adding it.
 - Run `make check` before calling work done.
 - Released versions are in use: changes to the state files and the Lua API need compatibility handling.
-- To release, set `version` in `Cargo.toml`, commit, and push the tag `v<version>`. `.github/workflows/release.yml` builds the GitHub release and publishes the AUR packages from `packaging/aur`. A version with a `-` goes to `coxia-nightly`.
+- To release, set `version` in `Cargo.toml`, commit, and push the tag `v<version>`. `.github/workflows/release.yml` builds the GitHub release and publishes the crate and the AUR packages from `packaging/aur`. A version with a `-` goes to `coxia-nightly` and skips crates.io.

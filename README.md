@@ -16,7 +16,13 @@ paru -S coxia
 
 `coxia` builds from source and `coxia-bin` installs the prebuilt binary. Each [GitHub release](https://github.com/ItzTas/coxia/releases) also has binaries for x86_64 and aarch64.
 
-From a clone of the repository, `cargo install --path .` builds and installs the current code. The packages include shell completions. Without a package, `coxia completions` prints them (see [Commands](#commands)).
+With a Rust toolchain and a C compiler, `cargo install` builds the latest release from [crates.io](https://crates.io/crates/coxia):
+
+```sh
+cargo install coxia
+```
+
+From a clone of the repository, `cargo install --path .` builds and installs the current code. The Arch packages include shell completions. Without a package, `coxia completions` prints them (see [Commands](#commands)).
 
 ## A first environment
 
