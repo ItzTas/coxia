@@ -1,6 +1,6 @@
 # Plugins
 
-A plugin adds runners, service kinds, commands, list formats, hooks, per-env settings, or any mix of them. The built-in plugins (`background`, `tmux`, `postgres`, `keycloak`) use the same mechanism as the ones you write, and make good examples to read.
+A plugin adds runners, service kinds, commands, list formats, hooks, per-env settings, or any mix of them. The built-in plugins (`background`, `tmux`, `postgres`, `keycloak`, `mailpit`) use the same mechanism as the ones you write, and make good examples to read.
 
 ## Plugins are not sandboxed
 

@@ -2,7 +2,7 @@
 
 Coxia brings up a development environment that spans several repositories: host processes (API, front end, workers) and containers (databases, an identity provider). You describe each environment in Lua, run `coxia up`, and Coxia starts everything in dependency order, waits until each piece is ready, and wires the processes together with the connection details of the services they need. `coxia down` stops it again.
 
-The configuration is a Lua file. Runners (how a process starts), service kinds (how a container is built and configured), commands, list formats and hooks come from plugins, which are also Lua. Coxia ships four: `background`, `tmux`, `postgres` and `keycloak`.
+The configuration is a Lua file. Runners (how a process starts), service kinds (how a container is built and configured), commands, list formats and hooks come from plugins, which are also Lua. Coxia ships five: `background`, `tmux`, `postgres`, `keycloak` and `mailpit`.
 
 Coxia runs on Linux. Containers need `docker compose`. The `tmux` plugin needs tmux 3.2 or later.
 
@@ -340,6 +340,7 @@ Contribution keys (exactly one of `realm` or `use`):
 | `login_theme` | Login theme of the realm. Defaults to the only installed theme that has a `login` type. |
 | `account_theme` | Account console theme of the realm. |
 | `email_theme` | Email theme of the realm. |
+| `smtp` | Mail server of the realm, for example `{ host = "mail", port = 1025 }`. See Email below. |
 | `customize` | `function(kc)` called last. `kc.get(path)`, `kc.post(path, body)`, `kc.put(path, body)` and `kc.delete(path)` call the admin API and return `{ status, json, body }`. Paths are relative to `/admin/realms/<realm>` and are not confined to it. |
 
 Exports: `url`, `realm`, `issuer_uri`, `admin_url`, `secrets`. The `up` summary lists the declared users with their passwords. When `themes` is set, it also prints `login: <url>/realms/<realm>/account`, a page that shows the realm's login.
@@ -347,6 +348,8 @@ Exports: `url`, `realm`, `issuer_uri`, `admin_url`, `secrets`. The `up` summary 
 A confidential client (`public = false`) has a secret. Coxia uses the declared `secret`, or generates one the first time, and keeps it in `plugins/keycloak.json`. Every `up` sets that secret on the client, so it stays the same after `coxia reset` or after someone regenerates it in the admin console. Coxia keeps using the last secret when `secret` is removed from the declaration. Declaring `secret` on a public client is an error. A process reads the secrets from the `secrets` export, a table from client id to secret, for example `CLIENT_SECRET = s.keycloak.secrets["my-api"]`. Coxia never prints a client secret.
 
 A client with `service_account` can log in as itself through the client credentials grant. `service_account = { roles = { ... }, client_roles = { [client id] = { ... } } }` gives its service account user realm roles and client roles. Both keys are optional. Such a client is confidential, so `public = true` next to `service_account` is an error. `client_roles` can name the roles of built-in clients such as `realm-management`, or of declared clients, whose roles come from their `roles` list. Users accept `client_roles` in the same shape. Keycloak's Admin REST API answers 401 to tokens from a client without the built-in `kc-admin-api` client scope, so a client whose tokens call that API declares `default_scopes = { "kc-admin-api" }`.
+
+Email: without `smtp`, a new realm cannot send mail, so sign-up and password reset fail when they need it. `smtp` is the realm's `smtpServer` table with Keycloak's own field names: `host` (required), `port`, `from`, `fromDisplayName`, `replyTo`, `ssl`, `starttls`, `auth`, `user`, `password` and the rest. Keycloak uses port 25 when `port` is missing, and Coxia sets `from` to `keycloak@example.com` when you leave it out. The table replaces the realm's mail settings on every `up`; removing `smtp` from the declaration leaves them as they are. Keycloak connects from inside its container, so `localhost` there is the container itself. To catch the mail locally, use a [`mailpit`](#mailpit) service.
 
 Themes: on every `up`, `apply` first runs each entry's `build` with `sh -c` in `cwd`. `cwd` defaults to the env's base directory, which for a rule instance is the matched directory. If `build` exits non-zero, `up` fails and shows the last 20 lines of its output, stdout and stderr together in the order they were printed. Then the plugin reads the jar and copies each `theme/<name>/` folder in it into the Keycloak container as `/opt/keycloak/themes/<name>`, replacing the old copy. A relative `jar` or `cwd` resolves against the base directory. A `jar` outside the folders Coxia may touch (the config directory, the state directory, every process `path` and every env's base directory) is refused. A theme name found in two jars of the same env is an error naming both jars. Keycloak in `start-dev` does not cache themes, so a changed theme shows up without a restart.
 
@@ -386,6 +389,31 @@ keycloak = { realm = "shop", login_theme = "keycloak-theme" },
 ```
 
 Command: `coxia <service> token [<user>] [--client ID] [--param KEY=VALUE]... [--json] [--env ENV]` prints an access token, so `curl -H "Authorization: Bearer $(coxia keycloak token admin)" ...` works. With a user it uses the password grant with the password from `users`. Without one it uses the client credentials grant, which logs the client in as its service account. The request also sends the client's `token_params`, a table of extra form fields. Keycloak adds an optional client scope to a token only when the request names it, so a client whose application asks for organizations declares `token_params = { scope = "openid organization:*" }`. `--param KEY=VALUE` adds a field or replaces the one from `token_params`, and `--param KEY=` leaves it out. Neither can set `client_id`, `client_secret`, `grant_type`, `password` or `username`: Coxia sends those itself. The client is `--client ID`. Without the flag, a token for a user uses the only client with `direct_access = true`, and a token without a user uses the only client with `service_account`. With none or several such clients the command fails and says which key to set on one client or to pass `--client`. A confidential client sends the secret Coxia keeps for it. `--json` prints `{ "version": 1, "token": { ... } }` with the whole token response. Keycloak errors are shown with their `error_description`.
+
+### mailpit
+
+This service kind runs [Mailpit](https://mailpit.axllent.org), a mail server for development. It accepts every message, delivers none, and shows them on a web page.
+
+Service options: `port` of the web page (default 8025) and `smtp_port` (default 1025), both published on 127.0.0.1 only, and `image` (default `axllent/mailpit:v1.35.1`). Envs have nothing to declare under the service's name. Messages are lost when the container is recreated.
+
+Exports: `url`, `smtp_host` and `smtp_port`, for a process that sends mail itself. The `up` summary prints `mail: <url>`.
+
+To give a Keycloak realm a mailbox, point `smtp` at the service's name and at port 1025, the port inside the container (`smtp_port` only changes the one on your machine):
+
+```lua
+service "keycloak" { kind = "keycloak", shared = true }
+service "mail" { kind = "mailpit", shared = true }
+
+env "shop" {
+  requires = { "keycloak", "mail" },
+  keycloak = {
+    realm = "shop",
+    smtp = { host = "mail", port = 1025 },
+  },
+}
+```
+
+Both services must be `shared`, or neither. Otherwise they run in different compose projects and Keycloak cannot find the name.
 
 ## Plugins and the Lua API
 
