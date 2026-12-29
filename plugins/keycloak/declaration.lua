@@ -72,8 +72,25 @@ local function check_clients(clients)
   end
 end
 
+local SMTP_VALUES = { string = true, number = true, boolean = true }
+
+local function check_smtp(smtp)
+  if not smtp then
+    return
+  end
+  if type(smtp.host) ~= "string" or smtp.host == "" then
+    error("keycloak: `smtp.host` must be the name of a mail server", 0)
+  end
+  for key, value in pairs(smtp) do
+    if type(key) ~= "string" or not SMTP_VALUES[type(value)] then
+      error("keycloak: `smtp." .. tostring(key) .. "` must be a named string, number or boolean", 0)
+    end
+  end
+end
+
 function M.check(c)
   check_groups(c.groups)
+  check_smtp(c.smtp)
   admin.check(c)
   check_clients(c.clients)
   for _, user in ipairs(c.users or {}) do

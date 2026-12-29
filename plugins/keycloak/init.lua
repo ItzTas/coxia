@@ -133,6 +133,7 @@ return coxia.plugin {
         login_theme = "string?",
         account_theme = "string?",
         email_theme = "string?",
+        smtp = "table?",
         customize = "function?",
       },
       owns = function(c)
@@ -190,7 +191,8 @@ return coxia.plugin {
         local client_secrets = secrets.all(ctx, svc, c)
         local converged, err = pcall(admin.converge, api, c.realm, c, realm_themes, client_secrets)
         if not converged then
-          error(secrets.scrub(tostring(err), client_secrets), 0)
+          local mail_secrets = { c.smtp and tostring(c.smtp.password or "") }
+          error(secrets.scrub(secrets.scrub(tostring(err), client_secrets), mail_secrets), 0)
         end
         if c.customize then
           c.customize(api.realm(c.realm))

@@ -1,6 +1,6 @@
 mod common;
 
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Output, Stdio};
 
@@ -79,6 +79,26 @@ fn scopes_in(claims: &Value) -> Vec<String> {
         .split_whitespace()
         .map(String::from)
         .collect()
+}
+
+fn get_json(url: &str) -> Value {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let response = client().get(url).send().await.expect("get json");
+        response.json().await.expect("a json body")
+    })
+}
+
+fn smtp_greeting(port: u16) -> String {
+    let stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect to smtp");
+    let mut line = String::new();
+    std::io::BufReader::new(stream)
+        .read_line(&mut line)
+        .expect("read the smtp greeting");
+    line
 }
 
 struct Stack {
@@ -782,6 +802,11 @@ fn invalid_contributions_name_the_key() {
             r#"realm = "t", groups = { { name = "a", children = { { name = "" } } } }"#,
             "groups[1].children[1].name",
         ),
+        (r#"realm = "t", smtp = { port = 1025 }"#, "smtp.host"),
+        (
+            r#"realm = "t", smtp = { host = "mail", port = { 1025 } }"#,
+            "smtp.port",
+        ),
     ];
     for (contribution, key) in cases {
         stack.config(&stack.env_block("a", contribution));
@@ -1410,4 +1435,57 @@ fn service_account_tokens_carry_their_roles_and_reach_the_admin_api() {
         scopes_in(&claims).contains(&"openid".to_string()),
         "{claims}"
     );
+}
+
+#[test]
+#[ignore]
+fn realm_mail_reaches_the_mailpit_service() {
+    let stack = Stack::new(&["a"]);
+    let (web, smtp) = free_ports();
+    let config = |mail_server: &str| {
+        stack.config(&format!(
+            r#"service "mail" {{ kind = "mailpit", port = {web}, smtp_port = {smtp} }}
+env "a" {{
+  requires = {{ "kc", "mail" }},
+  kc = {{
+    realm = "t",
+    {mail_server}
+    users = {{ {{ name = "usr", password = "{USER_PASSWORD}", email = "usr@acme.test" }} }},
+  }},
+  processes = {{ show = {{
+    path = "{path}",
+    run = "echo mail=$MAIL_URL smtp=$SMTP; sleep 300",
+    ready = {{ log = "smtp=", timeout = 20 }},
+    vars = function(s) return {{ MAIL_URL = s.mail.url, SMTP = s.mail.smtp_host .. ":" .. s.mail.smtp_port }} end,
+  }} }},
+}}"#,
+            path = stack.sandbox.dir.path().display()
+        ))
+    };
+    config("");
+    stack.up_ok("a");
+    config(r#"smtp = { host = "mail", port = 1025, fromDisplayName = "Dev" },"#);
+    let out = stack.up("a");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let inbox = format!("http://localhost:{web}");
+    let report = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(report.contains(&format!("mail: {inbox}")), "{report}");
+    assert_eq!(stack.exported("a", "mail"), inbox);
+    assert_eq!(stack.exported("a", "smtp"), format!("localhost:{smtp}"));
+
+    let user = stack.user_id("a", "t", "usr");
+    stack.admin_put(
+        "a",
+        &format!("/t/users/{user}/execute-actions-email"),
+        &serde_json::json!(["UPDATE_PASSWORD"]),
+    );
+    let messages = get_json(&format!("{inbox}/api/v1/messages"));
+    assert_eq!(messages["total"], 1, "{messages}");
+    let message = &messages["messages"][0];
+    assert_eq!(message["To"][0]["Address"], "usr@acme.test");
+    assert_eq!(message["From"]["Address"], "keycloak@example.com");
+    assert_eq!(message["From"]["Name"], "Dev");
+
+    let greeting = smtp_greeting(smtp);
+    assert!(greeting.starts_with("220 "), "{greeting}");
 }

@@ -183,6 +183,14 @@ local function array(list)
   return coxia.json.array(list)
 end
 
+local function stringify(config)
+  local out = {}
+  for key, value in pairs(config or {}) do
+    out[key] = tostring(value)
+  end
+  return out
+end
+
 local THEME_KINDS = { "login", "account", "email" }
 
 local function theme_fields(themes)
@@ -193,12 +201,39 @@ local function theme_fields(themes)
   return fields
 end
 
-local function ensure_realm(api, name, organizations, themes)
+local DEFAULT_FROM = "keycloak@example.com"
+
+local function smtp_fields(smtp)
+  if not smtp then
+    return nil
+  end
+  local fields = stringify(smtp)
+  fields.from = fields.from or DEFAULT_FROM
+  return fields
+end
+
+local function same_fields(left, right)
+  for key, value in pairs(left) do
+    if right[key] ~= value then
+      return false
+    end
+  end
+  for key in pairs(right) do
+    if left[key] == nil then
+      return false
+    end
+  end
+  return true
+end
+
+local function ensure_realm(api, name, organizations, themes, smtp)
   api.scope = "realm"
   local path = "/admin/realms/" .. escape(name)
   local fields = theme_fields(themes)
+  local mail = smtp_fields(smtp)
   local response = api.call("GET", path)
   if response.status == 404 then
+    fields.smtpServer = mail
     fields.realm = name
     fields.enabled = true
     fields.organizationsEnabled = organizations or nil
@@ -217,6 +252,9 @@ local function ensure_realm(api, name, organizations, themes)
       changes[key] = value
     end
   end
+  if mail and not same_fields(mail, response.json.smtpServer or {}) then
+    changes.smtpServer = mail
+  end
   if next(changes) then
     api.must("PUT", path, { json = changes })
   end
@@ -233,14 +271,6 @@ local function ensure_roles(api, base, roles, where)
       error("keycloak: " .. describe(api.scope, "GET", path, response), 0)
     end
   end
-end
-
-local function stringify(config)
-  local out = {}
-  for key, value in pairs(config or {}) do
-    out[key] = tostring(value)
-  end
-  return out
 end
 
 local function sync_mappers(api, base, scope_id, protocol, mappers, where)
@@ -699,7 +729,7 @@ end
 
 function M.converge(api, realm, c, themes, secrets)
   local base = "/admin/realms/" .. escape(realm)
-  ensure_realm(api, realm, c.organizations ~= nil, themes or {})
+  ensure_realm(api, realm, c.organizations ~= nil, themes or {}, c.smtp)
   ensure_roles(api, base, c.roles or {}, "roles")
   for _, scope in ipairs(c.client_scopes or {}) do
     ensure_scope(api, base, scope)
