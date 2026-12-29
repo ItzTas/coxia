@@ -8,6 +8,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("tmux", include_str!("../../plugins/tmux/init.lua")),
     ("postgres", include_str!("../../plugins/postgres/init.lua")),
     ("keycloak", include_str!("../../plugins/keycloak/init.lua")),
+    ("mailpit", include_str!("../../plugins/mailpit/init.lua")),
 ];
 
 pub const MODULES: &[(&str, &str)] = &[
